@@ -1,0 +1,1624 @@
+import '../lib/init.js';
+import crypto from 'node:crypto';
+import { getApp } from 'firebase-admin/app';
+import { getFirestore } from 'firebase-admin/firestore';
+import { getStorage } from 'firebase-admin/storage';
+import { HttpsError } from 'firebase-functions/v2/https';
+import { requireRole, resolveStaffActor } from '../lib/auth.js';
+import { writeAuditAndActivity } from '../lib/audit.js';
+import {
+  collectRemovedStoragePaths,
+  deleteStoragePathsBestEffort,
+  validateOrderAttachments,
+  validateSafeStorageUrl,
+} from '../lib/attachments.js';
+import { createCallable } from '../lib/callable.js';
+import {
+  extractIdempotencyKey,
+  readIdempotencyRecord,
+  writeIdempotencyRecord,
+} from '../lib/idempotency.js';
+import {
+  CUSTOMER_SEGMENTS,
+  CUTTING_PROGRESS_STATUSES,
+  CUTTING_TABLE_STATUSES,
+  MEDIA_LIMITS,
+  PRODUCT_TYPES,
+} from '../lib/constants.js';
+import {
+  computeOrderPriority,
+  getIstDateParts,
+  getTodayIstISO,
+} from '../lib/dates.js';
+import {
+  allocateOrderAndBillNumbers,
+  peekNextOrderAndBillNumbers,
+} from '../lib/numbers.js';
+import { buildCustomerOrderProjection } from '../lib/projection.js';
+import {
+  appendStageCompletion,
+  isCuttingStage,
+  loadOrderedStages,
+} from '../lib/stages.js';
+import {
+  assertPlainObject,
+  normalizePhone10,
+  optionalBoolean,
+  optionalEmail,
+  optionalIsoDate,
+  optionalNullableString,
+  optionalString,
+  rejectUnknownKeys,
+  requireEnum,
+  requireIsoDate,
+  requireNonEmptyString,
+  requireNumberInRange,
+  requirePhone10,
+  sanitizeAndTotalSizeGrid,
+} from '../lib/validators.js';
+
+function assertSafeOptionalDesignImage(value, fieldName) {
+  if (value === undefined || value === null || value === '') return;
+  validateSafeStorageUrl(value, null, fieldName);
+}
+
+function sanitizeProductTypes(rawTypes) {
+  if (!Array.isArray(rawTypes) || rawTypes.length === 0) {
+    throw new HttpsError('invalid-argument', 'productTypes must be a non-empty array.');
+  }
+  const seen = new Set();
+  const clean = [];
+  for (let i = 0; i < rawTypes.length; i += 1) {
+    const val = requireEnum(rawTypes[i], PRODUCT_TYPES, `productTypes[${i}]`);
+    if (!seen.has(val)) {
+      seen.add(val);
+      clean.push(val);
+    }
+  }
+  return clean;
+}
+
+function sanitizeGarmentItems(rawGarmentItems) {
+  if (rawGarmentItems === undefined) return undefined;
+  if (!Array.isArray(rawGarmentItems)) {
+    throw new HttpsError('invalid-argument', 'garmentItems must be an array.');
+  }
+  if (rawGarmentItems.length > 10) {
+    throw new HttpsError('invalid-argument', 'At most 10 garmentItems are allowed.');
+  }
+  return rawGarmentItems.map((entry, idx) => {
+    const obj = assertPlainObject(entry, `garmentItems[${idx}]`);
+    rejectUnknownKeys(obj, ['productType', 'sizeGrid', 'qty'], `garmentItems[${idx}]`);
+    const productType = requireEnum(
+      obj.productType,
+      PRODUCT_TYPES,
+      `garmentItems[${idx}].productType`
+    );
+    const { sizeGrid, totalQty } = sanitizeAndTotalSizeGrid(
+      obj.sizeGrid || { half: {}, full: {} },
+      `garmentItems[${idx}].sizeGrid`
+    );
+    return {
+      productType,
+      sizeGrid,
+      qty: totalQty,
+    };
+  });
+}
+
+function sanitizeOrderItems(rawItems, fallbackProductType, fallbackTitle) {
+  if (rawItems === undefined) return undefined;
+  if (!Array.isArray(rawItems)) {
+    throw new HttpsError('invalid-argument', 'items must be an array.');
+  }
+  if (rawItems.length > 50) {
+    throw new HttpsError('invalid-argument', 'At most 50 line items are allowed.');
+  }
+  return rawItems.map((entry, idx) => {
+    const obj = assertPlainObject(entry, `items[${idx}]`);
+    rejectUnknownKeys(
+      obj,
+      ['sku', 'name', 'productType', 'category', 'qty', 'sizeGrid', 'sizes', 'specs'],
+      `items[${idx}]`
+    );
+    const productType = obj.productType
+      ? requireNonEmptyString(obj.productType, `items[${idx}].productType`, { maxLength: 80 })
+      : obj.category
+      ? requireNonEmptyString(obj.category, `items[${idx}].category`, { maxLength: 80 })
+      : fallbackProductType;
+    const name = obj.name
+      ? requireNonEmptyString(obj.name, `items[${idx}].name`, { maxLength: 160 })
+      : productType;
+    const sku = optionalString(obj.sku, `items[${idx}].sku`, {
+      defaultValue: `AP-${String(idx + 1).padStart(2, '0')}`,
+      maxLength: 64,
+    });
+    const specs = optionalString(obj.specs, `items[${idx}].specs`, {
+      defaultValue: fallbackTitle,
+      maxLength: 500,
+    });
+
+    let cleanGrid = null;
+    let qty = 0;
+    if (obj.sizeGrid !== undefined && obj.sizeGrid !== null) {
+      const parsed = sanitizeAndTotalSizeGrid(obj.sizeGrid, `items[${idx}].sizeGrid`);
+      cleanGrid = parsed.sizeGrid;
+      qty = parsed.totalQty;
+    } else if (obj.qty !== undefined) {
+      qty = requireNumberInRange(obj.qty, `items[${idx}].qty`, {
+        min: 0,
+        max: 1000000,
+        integer: true,
+      });
+    }
+
+    return {
+      sku,
+      name,
+      productType,
+      category: productType,
+      qty,
+      sizeGrid: cleanGrid,
+      specs,
+    };
+  });
+}
+
+function combineSizeGridsFromGarments(garmentItems) {
+  const half = {};
+  const full = {};
+  let total = 0;
+  for (const g of garmentItems) {
+    for (const [sz, qty] of Object.entries(g.sizeGrid?.half || {})) {
+      half[sz] = (half[sz] || 0) + qty;
+      total += qty;
+    }
+    for (const [sz, qty] of Object.entries(g.sizeGrid?.full || {})) {
+      full[sz] = (full[sz] || 0) + qty;
+      total += qty;
+    }
+  }
+  return { sizeGrid: { half, full }, totalQty: total };
+}
+
+function getBucketForOrderPrefix() {
+  const app = getApp();
+  const configuredBucket =
+    app.options?.storageBucket ||
+    process.env.FIREBASE_STORAGE_BUCKET ||
+    process.env.STORAGE_BUCKET ||
+    `${app.options?.projectId || process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || 'demo-no-project'}.appspot.com`;
+  return getStorage().bucket(configuredBucket);
+}
+
+async function resolveAssignedTablesForOrder(tx, db, orderId, currentCuttingTableId) {
+  const assignedSnap = await tx.get(
+    db.collection('cuttingTables').where('assignedOrderId', '==', orderId)
+  );
+  const refsById = new Map();
+  const docs = [];
+  for (const d of assignedSnap.docs) {
+    refsById.set(d.id, d);
+    docs.push(d);
+  }
+  if (currentCuttingTableId && !refsById.has(currentCuttingTableId)) {
+    const fallbackSnap = await tx.get(
+      db.collection('cuttingTables').doc(currentCuttingTableId)
+    );
+    if (fallbackSnap.exists && fallbackSnap.data().assignedOrderId === orderId) {
+      docs.push(fallbackSnap);
+    }
+  }
+  return docs;
+}
+
+function releaseCuttingTableInTx(tx, tableDoc) {
+  const data = tableDoc.data();
+  tx.update(tableDoc.ref, {
+    status:
+      data.status === CUTTING_TABLE_STATUSES.MAINTENANCE
+        ? CUTTING_TABLE_STATUSES.MAINTENANCE
+        : CUTTING_TABLE_STATUSES.AVAILABLE,
+    assignedOrderId: null,
+    assignedAt: null,
+    startedAt: null,
+  });
+}
+
+export const previewNextNumbers = createCallable('previewNextNumbers', async (request) => {
+  requireRole(request, ['admin']);
+  const payload = request.data === undefined || request.data === null ? {} : request.data;
+  assertPlainObject(payload, 'request');
+  rejectUnknownKeys(payload, [], 'previewNextNumbers');
+
+  const db = getFirestore();
+  return peekNextOrderAndBillNumbers(db);
+});
+
+export const createOrder = createCallable('createOrder', async (request) => {
+  const caller = requireRole(request, ['admin']);
+  const data = assertPlainObject(request.data, 'request');
+  rejectUnknownKeys(
+    data,
+    [
+      'idempotencyKey',
+      'orderNumber',
+      'billNo',
+      'customerMode',
+      'customerId',
+      'partyName',
+      'contactPerson',
+      'customerPhone',
+      'customerEmail',
+      'customerCity',
+      'customerSegment',
+      'productTypes',
+      'title',
+      'designer',
+      'cuttingMaster',
+      'orderPlacedBy',
+      'partyBookingDate',
+      'factoryBookingDate',
+      'dueDate',
+      'markUrgent',
+      'sizeGrid',
+      'garmentItems',
+      'items',
+      'internalNotes',
+      'customerNote',
+      'assignedStaffId',
+      'designImage',
+      'designImageName',
+      'designImageMeta',
+      'images',
+      'documents',
+    ],
+    'createOrder'
+  );
+
+  const idempotencyKey = extractIdempotencyKey(data.idempotencyKey);
+
+  const requestedOrderNumber =
+    data.orderNumber !== undefined && data.orderNumber !== null && data.orderNumber !== ''
+      ? requireNonEmptyString(data.orderNumber, 'orderNumber', { maxLength: 32 }).toUpperCase()
+      : null;
+  const requestedBillNo =
+    data.billNo !== undefined && data.billNo !== null && data.billNo !== ''
+      ? requireNonEmptyString(data.billNo, 'billNo', { maxLength: 32 }).toUpperCase()
+      : null;
+
+  const customerMode = requireEnum(
+    data.customerMode || 'existing',
+    ['existing', 'new'],
+    'customerMode'
+  );
+
+  let existingCustomerId = null;
+  let newCustomerInput = null;
+
+  if (customerMode === 'existing') {
+    existingCustomerId = requireNonEmptyString(data.customerId, 'customerId', { maxLength: 80 });
+  } else {
+    const partyName = requireNonEmptyString(data.partyName, 'partyName', { maxLength: 160 });
+    const { raw: customerPhone, normalized: phoneNormalized } = requirePhone10(
+      data.customerPhone,
+      'customerPhone'
+    );
+    const contactPerson = optionalString(data.contactPerson, 'contactPerson', {
+      defaultValue: partyName,
+      maxLength: 120,
+    }) || partyName;
+    const customerEmail = optionalEmail(data.customerEmail, 'customerEmail', '');
+    const customerCity = optionalString(data.customerCity, 'customerCity', {
+      defaultValue: 'India',
+      maxLength: 120,
+    });
+    const customerSegment =
+      data.customerSegment === undefined
+        ? 'Apparel Partner'
+        : requireEnum(data.customerSegment, CUSTOMER_SEGMENTS, 'customerSegment');
+    newCustomerInput = {
+      name: partyName,
+      contactPerson,
+      email: customerEmail,
+      phone: customerPhone,
+      phoneNormalized,
+      city: customerCity,
+      segment: customerSegment,
+    };
+  }
+
+  const productTypes = sanitizeProductTypes(data.productTypes);
+  const productSummary = productTypes.join(' + ');
+
+  const sanitizedGarmentItems = sanitizeGarmentItems(data.garmentItems);
+  let cleanSizeGrid;
+  let totalQty;
+  if (data.sizeGrid !== undefined && data.sizeGrid !== null) {
+    const parsed = sanitizeAndTotalSizeGrid(data.sizeGrid, 'sizeGrid');
+    cleanSizeGrid = parsed.sizeGrid;
+    totalQty = parsed.totalQty;
+  } else if (sanitizedGarmentItems && sanitizedGarmentItems.length > 0) {
+    const combined = combineSizeGridsFromGarments(sanitizedGarmentItems);
+    cleanSizeGrid = combined.sizeGrid;
+    totalQty = combined.totalQty;
+  } else {
+    throw new HttpsError('invalid-argument', 'sizeGrid is required.');
+  }
+
+  if (totalQty <= 0) {
+    throw new HttpsError(
+      'invalid-argument',
+      'Order total quantity must be greater than 0.'
+    );
+  }
+
+  const nowDate = new Date();
+  const now = nowDate.toISOString();
+  const todayIst = getTodayIstISO(nowDate);
+  const dueDate = requireIsoDate(data.dueDate, 'dueDate');
+  const partyBookingDate = optionalIsoDate(data.partyBookingDate, 'partyBookingDate', todayIst);
+  const factoryBookingDate = optionalIsoDate(data.factoryBookingDate, 'factoryBookingDate', todayIst);
+  const markUrgent = optionalBoolean(data.markUrgent, 'markUrgent', false);
+  const priority = computeOrderPriority(dueDate, markUrgent, nowDate);
+
+  const designer = optionalString(data.designer, 'designer', { defaultValue: '', maxLength: 120 });
+  const cuttingMaster = optionalString(data.cuttingMaster, 'cuttingMaster', {
+    defaultValue: '',
+    maxLength: 120,
+  });
+  const orderPlacedByInput = optionalString(data.orderPlacedBy, 'orderPlacedBy', {
+    defaultValue: '',
+    maxLength: 120,
+  });
+  const internalNotes = optionalString(data.internalNotes, 'internalNotes', {
+    defaultValue: '',
+    maxLength: 4000,
+  });
+  const customerNote =
+    optionalString(data.customerNote, 'customerNote', {
+      defaultValue: 'Order received and queued for production.',
+      maxLength: 2000,
+    }) || 'Order received and queued for production.';
+  const explicitStaffId = optionalString(data.assignedStaffId, 'assignedStaffId', {
+    defaultValue: '',
+    maxLength: 80,
+  });
+
+  // Media validation (Storage uploads must happen under orders/{orderNumber}/... before TX)
+  assertSafeOptionalDesignImage(data.designImage, 'designImage');
+  let rawImages = data.images;
+  if (data.designImageMeta !== undefined && data.designImageMeta !== null) {
+    const metaObj = assertPlainObject(data.designImageMeta, 'designImageMeta');
+    if (rawImages === undefined) {
+      rawImages = [metaObj];
+    } else if (Array.isArray(rawImages)) {
+      rawImages = [metaObj, ...rawImages];
+    }
+  }
+
+  const hasPendingImages = Array.isArray(rawImages) && rawImages.length > 0;
+  const hasPendingDocs = Array.isArray(data.documents) && data.documents.length > 0;
+
+  if ((hasPendingImages || hasPendingDocs || data.designImage) && !requestedOrderNumber) {
+    throw new HttpsError(
+      'invalid-argument',
+      'orderNumber is required when attaching uploaded images or documents on order creation.'
+    );
+  }
+
+  let validatedImages = [];
+  let validatedDocuments = [];
+  if (requestedOrderNumber && (rawImages !== undefined || data.documents !== undefined)) {
+    const checked = await validateOrderAttachments(requestedOrderNumber, {
+      images: rawImages,
+      documents: data.documents,
+    });
+    validatedImages = checked.images || [];
+    validatedDocuments = checked.documents || [];
+  }
+
+  if (data.designImage) {
+    const allowedUrls = new Set(validatedImages.map((img) => img.url));
+    if (!allowedUrls.has(data.designImage)) {
+      throw new HttpsError(
+        'invalid-argument',
+        'designImage must match one of the validated Storage image URLs.'
+      );
+    }
+  }
+
+  const db = getFirestore();
+  let createdOrderId = '';
+  let createdBillNo = '';
+  let resolvedCustomerId = '';
+  let idempotentResult = null;
+
+  await db.runTransaction(async (tx) => {
+    const [actor, idemRecord, stages] = await Promise.all([
+      resolveStaffActor(tx, db, caller),
+      readIdempotencyRecord(tx, db, {
+        scope: 'createOrder',
+        key: idempotencyKey,
+        actorUid: caller.uid,
+      }),
+      loadOrderedStages(tx, db),
+    ]);
+    if (idemRecord?.exists && idemRecord.result) {
+      idempotentResult = idemRecord.result;
+      return;
+    }
+    if (stages.length === 0) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Workflow stages are not initialized. Run bootstrap first.'
+      );
+    }
+
+    const numbers = await allocateOrderAndBillNumbers(tx, db, {
+      requestedOrderNumber,
+      requestedBillNo,
+      now,
+    });
+    createdOrderId = numbers.orderId;
+    createdBillNo = numbers.billNo;
+
+    let customerName;
+    let customerPhone;
+    let defaultOrderPlacedBy;
+
+    if (customerMode === 'existing') {
+      const custSnap = await tx.get(db.collection('customers').doc(existingCustomerId));
+      if (!custSnap.exists) {
+        throw new HttpsError('not-found', `Customer ${existingCustomerId} not found.`);
+      }
+      const cust = custSnap.data();
+      resolvedCustomerId = custSnap.id;
+      customerName = cust.name;
+      customerPhone = cust.phone || '';
+      defaultOrderPlacedBy = cust.contactPerson || cust.name;
+    } else {
+      const dupPhoneSnap = await tx.get(
+        db
+          .collection('customers')
+          .where('phoneNormalized', '==', newCustomerInput.phoneNormalized)
+          .limit(1)
+      );
+      if (!dupPhoneSnap.empty) {
+        throw new HttpsError(
+          'already-exists',
+          `A customer with mobile number ${newCustomerInput.phone} is already registered.`
+        );
+      }
+      resolvedCustomerId = `cust-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+      customerName = newCustomerInput.name;
+      customerPhone = newCustomerInput.phone;
+      defaultOrderPlacedBy = newCustomerInput.contactPerson;
+    }
+
+    // Optional staff assignment resolution
+    let finalAssignedStaffId = explicitStaffId;
+    if (finalAssignedStaffId) {
+      const staffSnap = await tx.get(db.collection('staff').doc(finalAssignedStaffId));
+      if (!staffSnap.exists) {
+        throw new HttpsError('not-found', `Assigned staff ${finalAssignedStaffId} not found.`);
+      }
+    } else if (cuttingMaster) {
+      const matchedStaffSnap = await tx.get(
+        db.collection('staff').where('name', '==', cuttingMaster).limit(1)
+      );
+      if (!matchedStaffSnap.empty) {
+        finalAssignedStaffId = matchedStaffSnap.docs[0].id;
+      }
+    }
+
+    const cleanTitle =
+      optionalString(data.title, 'title', { defaultValue: '', maxLength: 200 }) ||
+      `${customerName} ${productSummary}`;
+
+    const sanitizedItems = sanitizeOrderItems(data.items, productSummary, cleanTitle);
+    const finalItems =
+      sanitizedItems && sanitizedItems.length > 0
+        ? sanitizedItems
+        : sanitizedGarmentItems && sanitizedGarmentItems.length > 0
+        ? sanitizedGarmentItems
+            .filter((g) => g.qty > 0)
+            .map((g, idx) => {
+              const prefix =
+                g.productType === 'T-shirt'
+                  ? 'AP-TSH'
+                  : g.productType === 'Tracks'
+                  ? 'AP-TRK'
+                  : g.productType === 'Shorts'
+                  ? 'AP-SHT'
+                  : 'AP-JKT';
+              return {
+                sku: `${prefix}-0${idx + 1}`,
+                name: g.productType,
+                productType: g.productType,
+                category: g.productType,
+                qty: g.qty,
+                sizeGrid: g.sizeGrid,
+                specs: cleanTitle,
+              };
+            })
+        : [
+            {
+              sku: 'AP-01',
+              name: productSummary,
+              productType: productSummary,
+              category: productSummary,
+              qty: totalQty,
+              sizeGrid: cleanSizeGrid,
+              specs: cleanTitle,
+            },
+          ];
+
+    const firstStage = stages[0];
+    const startsInCutting = isCuttingStage(firstStage);
+
+    const designImage =
+      optionalNullableString(data.designImage, 'designImage', { maxLength: 2048 }) ||
+      validatedImages[0]?.url ||
+      null;
+    const designImageName =
+      optionalNullableString(data.designImageName, 'designImageName', { maxLength: 240 }) ||
+      validatedImages[0]?.label ||
+      null;
+
+    const orderDoc = {
+      id: createdOrderId,
+      orderNumber: createdOrderId,
+      billNo: createdBillNo,
+      customerId: resolvedCustomerId,
+      customerName,
+      customerPhone,
+      productType: productSummary,
+      productTypes,
+      title: cleanTitle,
+      designer,
+      cuttingMaster,
+      orderPlacedBy: orderPlacedByInput || defaultOrderPlacedBy,
+      partyBookingDate,
+      factoryBookingDate,
+      dueDate,
+      createdAt: todayIst,
+      updatedAt: now,
+      sizeGrid: cleanSizeGrid,
+      garmentItems: sanitizedGarmentItems || [],
+      items: finalItems,
+      totalQty,
+      stageId: firstStage.id,
+      stageHistory: [],
+      priority,
+      assignedStaffId: finalAssignedStaffId,
+      cuttingTableId: null,
+      cuttingStatus: startsInCutting ? CUTTING_PROGRESS_STATUSES.PENDING : null,
+      cuttingQueuedAt: startsInCutting ? now : null,
+      cuttingAssignedAt: null,
+      cuttingStartedAt: null,
+      cuttingCompletedAt: null,
+      attentionFlag: false,
+      attentionReason: '',
+      internalNotes,
+      customerNote,
+      designImage,
+      designImageName,
+      images: validatedImages,
+      documents: validatedDocuments,
+    };
+
+    // Writes begin after all reads
+    numbers.persistCounters();
+
+    if (customerMode === 'new') {
+      tx.set(db.collection('customers').doc(resolvedCustomerId), {
+        id: resolvedCustomerId,
+        name: newCustomerInput.name,
+        contactPerson: newCustomerInput.contactPerson,
+        email: newCustomerInput.email,
+        phone: newCustomerInput.phone,
+        phoneNormalized: newCustomerInput.phoneNormalized,
+        city: newCustomerInput.city,
+        segment: newCustomerInput.segment,
+        portalEnabled: true,
+        authUid: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    tx.set(db.collection('orders').doc(createdOrderId), orderDoc);
+    tx.set(
+      db.collection('customerOrders').doc(createdOrderId),
+      buildCustomerOrderProjection(orderDoc, 'active', null)
+    );
+
+    writeAuditAndActivity(tx, db, {
+      actor,
+      timestamp: now,
+      audit: {
+        category: 'Orders',
+        actionType: 'order_created',
+        actionLabel: 'Created new order',
+        crmSection: 'New Order',
+        partyName: customerName,
+        orderNumber: createdOrderId,
+        previousValue: null,
+        newValue: `${totalQty} pcs · ${cleanTitle}`,
+        description: `Created order ${createdOrderId} (Bill ${createdBillNo}) for ${customerName}.`,
+      },
+      activity: {
+        type: 'order_created',
+        message: `Booked ${createdOrderId} (${productSummary} · ${totalQty} pcs) for ${customerName}`,
+        entityId: createdOrderId,
+      },
+    });
+
+    if (idempotencyKey && idemRecord?.ref) {
+      writeIdempotencyRecord(tx, idemRecord.ref, {
+        scope: 'createOrder',
+        key: idempotencyKey,
+        actorUid: caller.uid,
+        result: {
+          orderId: createdOrderId,
+          billNo: createdBillNo,
+          customerId: resolvedCustomerId,
+        },
+        now,
+      });
+    }
+  });
+
+  if (idempotentResult) {
+    return idempotentResult;
+  }
+
+  return {
+    orderId: createdOrderId,
+    billNo: createdBillNo,
+    customerId: resolvedCustomerId,
+  };
+});
+
+const STAFF_FORBIDDEN_PATCH_KEYS = [
+  'assignedStaffId',
+  'dueDate',
+  'title',
+  'designer',
+  'cuttingMaster',
+  'orderPlacedBy',
+  'partyBookingDate',
+  'factoryBookingDate',
+  'markUrgent',
+];
+
+export const updateOrder = createCallable('updateOrder', async (request) => {
+  const caller = requireRole(request, ['admin', 'staff']);
+  const data = assertPlainObject(request.data, 'request');
+  rejectUnknownKeys(data, ['orderId', 'patch'], 'updateOrder');
+
+  const orderId = requireNonEmptyString(data.orderId, 'orderId', { maxLength: 64 });
+  const patch = assertPlainObject(data.patch, 'patch');
+  rejectUnknownKeys(
+    patch,
+    [
+      'stageId',
+      'sizeGrid',
+      'garmentItems',
+      'items',
+      'customerNote',
+      'internalNotes',
+      'attentionFlag',
+      'attentionReason',
+      'assignedStaffId',
+      'designImage',
+      'designImageName',
+      'images',
+      'documents',
+      'dueDate',
+      'title',
+      'designer',
+      'cuttingMaster',
+      'orderPlacedBy',
+      'partyBookingDate',
+      'factoryBookingDate',
+      'markUrgent',
+    ],
+    'updateOrder.patch'
+  );
+
+  if (Object.keys(patch).length === 0) {
+    throw new HttpsError('invalid-argument', 'At least one field must be provided in patch.');
+  }
+
+  assertSafeOptionalDesignImage(patch.designImage, 'patch.designImage');
+
+  // Pre-validate Storage media before opening transaction
+  const mediaValidated = await validateOrderAttachments(orderId, {
+    images: patch.images,
+    documents: patch.documents,
+  });
+
+  const db = getFirestore();
+  const nowDate = new Date();
+  const now = nowDate.toISOString();
+
+  let previousOrderSnapshot = null;
+
+  await db.runTransaction(async (tx) => {
+    const actor = await resolveStaffActor(tx, db, caller);
+    const orderRef = db.collection('orders').doc(orderId);
+    const [orderSnap, stages] = await Promise.all([
+      tx.get(orderRef),
+      loadOrderedStages(tx, db),
+    ]);
+
+    if (!orderSnap.exists) {
+      throw new HttpsError('not-found', `Order ${orderId} not found.`);
+    }
+    const existing = orderSnap.data();
+    previousOrderSnapshot = existing;
+
+    const assignedTables = await resolveAssignedTablesForOrder(
+      tx,
+      db,
+      orderId,
+      existing.cuttingTableId
+    );
+
+    // Optional staff existence read before writes
+    let nextAssignedStaffId;
+    if (patch.assignedStaffId !== undefined) {
+      nextAssignedStaffId = optionalString(patch.assignedStaffId, 'patch.assignedStaffId', {
+        defaultValue: '',
+        maxLength: 80,
+      });
+      if (nextAssignedStaffId && nextAssignedStaffId !== (existing.assignedStaffId || '')) {
+        if (caller.role === 'staff') {
+          throw new HttpsError(
+            'permission-denied',
+            'Only admins can change assigned staff on an order.'
+          );
+        }
+        const staffSnap = await tx.get(db.collection('staff').doc(nextAssignedStaffId));
+        if (!staffSnap.exists) {
+          throw new HttpsError('not-found', `Assigned staff ${nextAssignedStaffId} not found.`);
+        }
+      }
+    }
+
+    // Enforce staff write restrictions for other admin-only booking fields
+    if (caller.role === 'staff') {
+      for (const restrictedKey of STAFF_FORBIDDEN_PATCH_KEYS) {
+        if (restrictedKey === 'assignedStaffId') continue;
+        if (patch[restrictedKey] === undefined) continue;
+        if (restrictedKey === 'markUrgent') {
+          if (Boolean(patch.markUrgent)) {
+            throw new HttpsError(
+              'permission-denied',
+              'Only admins can change order urgency/priority settings.'
+            );
+          }
+          continue;
+        }
+        const incomingStr = String(patch[restrictedKey] ?? '').trim();
+        const currentStr = String(existing[restrictedKey] ?? '').trim();
+        if (incomingStr !== currentStr) {
+          throw new HttpsError(
+            'permission-denied',
+            `Only admins can modify "${restrictedKey}" on an order.`
+          );
+        }
+      }
+    }
+
+    const updates = { updatedAt: now };
+
+    if (nextAssignedStaffId !== undefined) {
+      updates.assignedStaffId = nextAssignedStaffId;
+    }
+    if (patch.customerNote !== undefined) {
+      updates.customerNote = optionalString(patch.customerNote, 'patch.customerNote', {
+        defaultValue: '',
+        maxLength: 2000,
+      });
+    }
+    if (patch.internalNotes !== undefined) {
+      updates.internalNotes = optionalString(patch.internalNotes, 'patch.internalNotes', {
+        defaultValue: '',
+        maxLength: 4000,
+      });
+    }
+    if (patch.attentionFlag !== undefined) {
+      const flag = optionalBoolean(patch.attentionFlag, 'patch.attentionFlag', false);
+      updates.attentionFlag = flag;
+      if (!flag) {
+        updates.attentionReason = '';
+      }
+    }
+    if (patch.attentionReason !== undefined) {
+      const nextFlag =
+        updates.attentionFlag !== undefined ? updates.attentionFlag : Boolean(existing.attentionFlag);
+      updates.attentionReason = nextFlag
+        ? optionalString(patch.attentionReason, 'patch.attentionReason', {
+            defaultValue: '',
+            maxLength: 500,
+          })
+        : '';
+    }
+
+    if (patch.title !== undefined) {
+      updates.title = requireNonEmptyString(patch.title, 'patch.title', { maxLength: 200 });
+    }
+    if (patch.designer !== undefined) {
+      updates.designer = optionalString(patch.designer, 'patch.designer', {
+        defaultValue: '',
+        maxLength: 120,
+      });
+    }
+    if (patch.cuttingMaster !== undefined) {
+      updates.cuttingMaster = optionalString(patch.cuttingMaster, 'patch.cuttingMaster', {
+        defaultValue: '',
+        maxLength: 120,
+      });
+    }
+    if (patch.orderPlacedBy !== undefined) {
+      updates.orderPlacedBy = optionalString(patch.orderPlacedBy, 'patch.orderPlacedBy', {
+        defaultValue: '',
+        maxLength: 120,
+      });
+    }
+    if (patch.partyBookingDate !== undefined) {
+      updates.partyBookingDate = requireIsoDate(patch.partyBookingDate, 'patch.partyBookingDate');
+    }
+    if (patch.factoryBookingDate !== undefined) {
+      updates.factoryBookingDate = requireIsoDate(
+        patch.factoryBookingDate,
+        'patch.factoryBookingDate'
+      );
+    }
+
+    const nextDueDate =
+      patch.dueDate !== undefined ? requireIsoDate(patch.dueDate, 'patch.dueDate') : existing.dueDate;
+    if (patch.dueDate !== undefined) {
+      updates.dueDate = nextDueDate;
+    }
+    if (patch.dueDate !== undefined || patch.markUrgent !== undefined) {
+      const markUrgent = optionalBoolean(patch.markUrgent, 'patch.markUrgent', false);
+      updates.priority = computeOrderPriority(nextDueDate, markUrgent, nowDate);
+    }
+
+    if (patch.garmentItems !== undefined) {
+      updates.garmentItems = sanitizeGarmentItems(patch.garmentItems);
+    }
+
+    let qtyChanged = false;
+    if (patch.sizeGrid !== undefined) {
+      const parsed = sanitizeAndTotalSizeGrid(patch.sizeGrid, 'patch.sizeGrid');
+      if (parsed.totalQty <= 0) {
+        throw new HttpsError(
+          'invalid-argument',
+          'Order total quantity must be greater than 0.'
+        );
+      }
+      updates.sizeGrid = parsed.sizeGrid;
+      updates.totalQty = parsed.totalQty;
+      qtyChanged = parsed.totalQty !== existing.totalQty;
+    }
+
+    if (patch.items !== undefined) {
+      updates.items = sanitizeOrderItems(
+        patch.items,
+        existing.productType,
+        updates.title || existing.title
+      );
+    }
+
+    // Media fields
+    const nextImages =
+      mediaValidated.images !== undefined ? mediaValidated.images : existing.images || [];
+    if (mediaValidated.images !== undefined) {
+      updates.images = mediaValidated.images;
+    }
+    if (mediaValidated.documents !== undefined) {
+      updates.documents = mediaValidated.documents;
+    }
+
+    if (patch.designImage !== undefined) {
+      const cleanDesignImg = optionalNullableString(patch.designImage, 'patch.designImage', {
+        maxLength: 2048,
+      });
+      if (cleanDesignImg) {
+        const validUrls = new Set(nextImages.map((img) => img.url));
+        if (!validUrls.has(cleanDesignImg)) {
+          throw new HttpsError(
+            'invalid-argument',
+            'patch.designImage must match one of the validated Storage image URLs.'
+          );
+        }
+      }
+      updates.designImage = cleanDesignImg;
+    } else if (mediaValidated.images !== undefined) {
+      updates.designImage = mediaValidated.images[0]?.url || null;
+      updates.designImageName = mediaValidated.images[0]?.label || null;
+    }
+
+    if (patch.designImageName !== undefined) {
+      updates.designImageName = optionalNullableString(
+        patch.designImageName,
+        'patch.designImageName',
+        { maxLength: 240 }
+      );
+    }
+
+    // Stage transition logic
+    let stageChanged = false;
+    let prevStage = null;
+    let nextStage = null;
+    if (patch.stageId !== undefined) {
+      const targetStageId = requireNonEmptyString(patch.stageId, 'patch.stageId', {
+        maxLength: 80,
+      });
+      nextStage = stages.find((s) => s.id === targetStageId);
+      if (!nextStage) {
+        throw new HttpsError('not-found', `Workflow stage ${targetStageId} not found.`);
+      }
+      if (targetStageId !== existing.stageId) {
+        stageChanged = true;
+        prevStage = stages.find((s) => s.id === existing.stageId) || {
+          id: existing.stageId,
+          name: existing.stageId,
+        };
+        updates.stageId = nextStage.id;
+        updates.stageHistory = appendStageCompletion(existing.stageHistory, prevStage, now);
+
+        const enteringCutting = isCuttingStage(nextStage);
+        const leavingCutting = isCuttingStage(prevStage);
+
+        if (leavingCutting) {
+          for (const tDoc of assignedTables) {
+            releaseCuttingTableInTx(tx, tDoc);
+          }
+          updates.cuttingTableId = null;
+        }
+        if (enteringCutting) {
+          updates.cuttingTableId = null;
+          updates.cuttingStatus = CUTTING_PROGRESS_STATUSES.PENDING;
+          updates.cuttingQueuedAt = now;
+          updates.cuttingAssignedAt = null;
+          updates.cuttingStartedAt = null;
+        }
+      }
+    }
+
+    const updatedOrder = { ...existing, ...updates };
+    tx.update(orderRef, updates);
+    tx.set(
+      db.collection('customerOrders').doc(orderId),
+      buildCustomerOrderProjection(updatedOrder, 'active', null)
+    );
+
+    if (qtyChanged) {
+      writeAuditAndActivity(tx, db, {
+        actor,
+        timestamp: now,
+        audit: {
+          category: 'Orders',
+          actionType: 'quantity_updated',
+          actionLabel: 'Order quantity updated',
+          crmSection: 'Orders',
+          partyName: existing.customerName,
+          orderNumber: existing.id,
+          previousValue: `${existing.totalQty} pcs`,
+          newValue: `${updatedOrder.totalQty} pcs`,
+          description: `Updated total quantity for ${existing.customerName} (${existing.id}).`,
+        },
+        activity: {
+          type: 'order_updated',
+          message: `Updated quantity for ${orderId} (${updatedOrder.totalQty} pcs)`,
+          entityId: orderId,
+        },
+      });
+    } else if (stageChanged) {
+      writeAuditAndActivity(tx, db, {
+        actor,
+        timestamp: now,
+        audit: {
+          category: 'Production',
+          actionType: 'stage_updated',
+          actionLabel: 'Production stage updated',
+          crmSection: 'Production Board',
+          partyName: existing.customerName,
+          orderNumber: existing.id,
+          previousValue: prevStage?.name || existing.stageId,
+          newValue: nextStage?.name || updatedOrder.stageId,
+          description: `Moved ${existing.customerName} (${existing.id}) from ${prevStage?.name || existing.stageId} to ${nextStage?.name || updatedOrder.stageId}.`,
+        },
+        activity: {
+          type: 'stage_moved',
+          message: `Moved ${orderId} to ${nextStage?.name || updatedOrder.stageId}`,
+          entityId: orderId,
+        },
+      });
+    } else {
+      writeAuditAndActivity(tx, db, {
+        actor,
+        timestamp: now,
+        audit: {
+          category: 'Orders',
+          actionType: 'order_modified',
+          actionLabel: 'Updated order details',
+          crmSection: 'Orders',
+          partyName: existing.customerName,
+          orderNumber: existing.id,
+          previousValue: null,
+          newValue: 'Order details updated',
+          description: `Saved updates to ${existing.customerName} (${existing.id}).`,
+        },
+        activity: {
+          type: 'order_updated',
+          message: `Updated order ${orderId}`,
+          entityId: orderId,
+        },
+      });
+    }
+  });
+
+  if (previousOrderSnapshot) {
+    const removedPaths = collectRemovedStoragePaths(
+      previousOrderSnapshot,
+      mediaValidated.images,
+      mediaValidated.documents
+    );
+    await deleteStoragePathsBestEffort(removedPaths);
+  }
+
+  return { orderId, updatedAt: now };
+});
+
+export const moveOrderStage = createCallable('moveOrderStage', async (request) => {
+  const caller = requireRole(request, ['admin', 'staff']);
+  const data = assertPlainObject(request.data, 'request');
+  rejectUnknownKeys(data, ['orderId', 'targetStageId', 'customerNote'], 'moveOrderStage');
+
+  const orderId = requireNonEmptyString(data.orderId, 'orderId', { maxLength: 64 });
+  const targetStageId = requireNonEmptyString(data.targetStageId, 'targetStageId', {
+    maxLength: 80,
+  });
+  const hasExplicitNote = data.customerNote !== undefined;
+  const explicitNote = hasExplicitNote
+    ? optionalString(data.customerNote, 'customerNote', { defaultValue: '', maxLength: 2000 })
+    : undefined;
+
+  const db = getFirestore();
+  const now = new Date().toISOString();
+
+  await db.runTransaction(async (tx) => {
+    const actor = await resolveStaffActor(tx, db, caller);
+    const orderRef = db.collection('orders').doc(orderId);
+    const [orderSnap, stages] = await Promise.all([
+      tx.get(orderRef),
+      loadOrderedStages(tx, db),
+    ]);
+
+    if (!orderSnap.exists) {
+      throw new HttpsError('not-found', `Order ${orderId} not found.`);
+    }
+    const existing = orderSnap.data();
+
+    const targetStage = stages.find((s) => s.id === targetStageId);
+    if (!targetStage) {
+      throw new HttpsError('not-found', `Workflow stage ${targetStageId} not found.`);
+    }
+
+    const assignedTables = await resolveAssignedTablesForOrder(
+      tx,
+      db,
+      orderId,
+      existing.cuttingTableId
+    );
+
+    if (existing.stageId === targetStageId) {
+      // Idempotent note update if requested, without appending duplicate history
+      if (hasExplicitNote && explicitNote !== existing.customerNote) {
+        const updatedOrder = { ...existing, customerNote: explicitNote, updatedAt: now };
+        tx.update(orderRef, { customerNote: explicitNote, updatedAt: now });
+        tx.set(
+          db.collection('customerOrders').doc(orderId),
+          buildCustomerOrderProjection(updatedOrder, 'active', null)
+        );
+      }
+      return;
+    }
+
+    const prevStage = stages.find((s) => s.id === existing.stageId) || {
+      id: existing.stageId,
+      name: existing.stageId,
+    };
+
+    const enteringCutting = isCuttingStage(targetStage);
+    const leavingCutting = isCuttingStage(prevStage);
+
+    const updates = {
+      stageId: targetStage.id,
+      stageHistory: appendStageCompletion(existing.stageHistory, prevStage, now),
+      customerNote: hasExplicitNote
+        ? explicitNote
+        : `Order moved to ${targetStage.name} stage.`,
+      updatedAt: now,
+    };
+
+    if (leavingCutting) {
+      for (const tDoc of assignedTables) {
+        releaseCuttingTableInTx(tx, tDoc);
+      }
+      updates.cuttingTableId = null;
+    }
+    if (enteringCutting) {
+      updates.cuttingTableId = null;
+      updates.cuttingStatus = CUTTING_PROGRESS_STATUSES.PENDING;
+      updates.cuttingQueuedAt = now;
+      updates.cuttingAssignedAt = null;
+      updates.cuttingStartedAt = null;
+    }
+
+    const updatedOrder = { ...existing, ...updates };
+    tx.update(orderRef, updates);
+    tx.set(
+      db.collection('customerOrders').doc(orderId),
+      buildCustomerOrderProjection(updatedOrder, 'active', null)
+    );
+
+    writeAuditAndActivity(tx, db, {
+      actor,
+      timestamp: now,
+      audit: {
+        category: 'Production',
+        actionType: 'stage_updated',
+        actionLabel: 'Production stage updated',
+        crmSection: 'Production Board',
+        partyName: existing.customerName,
+        orderNumber: existing.id,
+        previousValue: prevStage.name,
+        newValue: targetStage.name,
+        description: `Moved ${existing.customerName} (${existing.id}) from ${prevStage.name} to ${targetStage.name}.`,
+      },
+      activity: {
+        type: 'stage_moved',
+        message: `Moved ${orderId} to ${targetStage.name}`,
+        entityId: orderId,
+      },
+    });
+  });
+
+  return { orderId, stageId: targetStageId };
+});
+
+export const deleteOrder = createCallable('deleteOrder', async (request) => {
+  const caller = requireRole(request, ['admin']);
+  const data = assertPlainObject(request.data, 'request');
+  rejectUnknownKeys(data, ['orderId'], 'deleteOrder');
+
+  const orderId = requireNonEmptyString(data.orderId, 'orderId', { maxLength: 64 });
+  const db = getFirestore();
+  const now = new Date().toISOString();
+
+  let deletedOrderSnapshot = null;
+
+  await db.runTransaction(async (tx) => {
+    const actor = await resolveStaffActor(tx, db, caller);
+    const orderRef = db.collection('orders').doc(orderId);
+    const orderSnap = await tx.get(orderRef);
+
+    if (!orderSnap.exists) {
+      throw new HttpsError('not-found', `Order ${orderId} not found.`);
+    }
+    const existing = orderSnap.data();
+    deletedOrderSnapshot = existing;
+
+    const assignedTables = await resolveAssignedTablesForOrder(
+      tx,
+      db,
+      orderId,
+      existing.cuttingTableId
+    );
+    for (const tDoc of assignedTables) {
+      releaseCuttingTableInTx(tx, tDoc);
+    }
+
+    tx.delete(orderRef);
+    tx.delete(db.collection('customerOrders').doc(orderId));
+
+    writeAuditAndActivity(tx, db, {
+      actor,
+      timestamp: now,
+      audit: {
+        category: 'Orders',
+        actionType: 'order_deleted',
+        actionLabel: 'Deleted order',
+        crmSection: 'Orders',
+        partyName: existing.customerName || null,
+        orderNumber: existing.id,
+        affectedRecord: `${existing.customerName || 'Party'} (Order No. ${existing.id})`,
+        previousValue: `${existing.totalQty || 0} pcs · Stage ${existing.stageId} · ${existing.title || ''}`,
+        newValue: 'Deleted',
+        description: `Deleted order ${existing.id} (${existing.customerName || 'Party'}, ${existing.totalQty || 0} pcs).`,
+      },
+      activity: {
+        type: 'order_deleted',
+        message: `Deleted order ${orderId}`,
+        entityId: orderId,
+      },
+    });
+  });
+
+  if (deletedOrderSnapshot) {
+    const knownPaths = [
+      ...(deletedOrderSnapshot.images || []).map((i) => i?.storagePath),
+      ...(deletedOrderSnapshot.documents || []).map((d) => d?.storagePath),
+    ].filter(Boolean);
+    await deleteStoragePathsBestEffort(knownPaths);
+    try {
+      const bucket = getBucketForOrderPrefix();
+      await bucket.deleteFiles({ prefix: `orders/${orderId}/` });
+    } catch {
+      // Best-effort cleanup outside transaction
+    }
+  }
+
+  return { deletedOrderId: orderId };
+});
+
+export const markOrderDispatched = createCallable('markOrderDispatched', async (request) => {
+  const caller = requireRole(request, ['admin', 'staff']);
+  const data = assertPlainObject(request.data, 'request');
+  rejectUnknownKeys(data, ['orderId', 'pendingMedia'], 'markOrderDispatched');
+
+  const orderId = requireNonEmptyString(data.orderId, 'orderId', { maxLength: 64 });
+
+  let pendingMediaInput = null;
+  let validatedMedia = { images: undefined, documents: undefined };
+  if (data.pendingMedia !== undefined && data.pendingMedia !== null) {
+    pendingMediaInput = assertPlainObject(data.pendingMedia, 'pendingMedia');
+    rejectUnknownKeys(
+      pendingMediaInput,
+      ['images', 'documents', 'designImage', 'designImageName'],
+      'pendingMedia'
+    );
+    assertSafeOptionalDesignImage(pendingMediaInput.designImage, 'pendingMedia.designImage');
+    validatedMedia = await validateOrderAttachments(orderId, {
+      images: pendingMediaInput.images,
+      documents: pendingMediaInput.documents,
+    });
+  }
+
+  const db = getFirestore();
+  const nowDate = new Date();
+  const now = nowDate.toISOString();
+  const { year: dispatchYear, month: dispatchMonth, dateKey: dispatchDateKey } =
+    getIstDateParts(nowDate);
+
+  let previousOrderSnapshot = null;
+
+  await db.runTransaction(async (tx) => {
+    const actor = await resolveStaffActor(tx, db, caller);
+    const orderRef = db.collection('orders').doc(orderId);
+    const [orderSnap, stages] = await Promise.all([
+      tx.get(orderRef),
+      loadOrderedStages(tx, db),
+    ]);
+
+    if (!orderSnap.exists) {
+      throw new HttpsError('not-found', `Order ${orderId} not found.`);
+    }
+    const order = orderSnap.data();
+    previousOrderSnapshot = order;
+
+    if (stages.length === 0) {
+      throw new HttpsError('failed-precondition', 'Workflow stages are not configured.');
+    }
+
+    const finalStage = stages[stages.length - 1];
+    if (order.stageId !== finalStage.id) {
+      throw new HttpsError(
+        'failed-precondition',
+        `Order ${orderId} must be in the final "${finalStage.name}" stage before dispatching.`
+      );
+    }
+
+    const [customerSnap, assignedTables] = await Promise.all([
+      order.customerId ? tx.get(db.collection('customers').doc(order.customerId)) : Promise.resolve(null),
+      resolveAssignedTablesForOrder(tx, db, orderId, order.cuttingTableId),
+    ]);
+
+    for (const tDoc of assignedTables) {
+      releaseCuttingTableInTx(tx, tDoc);
+    }
+
+    const resolvedImages =
+      validatedMedia.images !== undefined
+        ? validatedMedia.images
+        : Array.isArray(order.images)
+        ? order.images
+        : [];
+    const resolvedDocuments =
+      validatedMedia.documents !== undefined
+        ? validatedMedia.documents
+        : Array.isArray(order.documents)
+        ? order.documents
+        : [];
+
+    let resolvedDesignImage = order.designImage || null;
+    let resolvedDesignImageName = order.designImageName || null;
+    if (pendingMediaInput?.designImage !== undefined) {
+      const cleanDesignImg = optionalNullableString(
+        pendingMediaInput.designImage,
+        'pendingMedia.designImage',
+        { maxLength: 2048 }
+      );
+      if (cleanDesignImg) {
+        const validUrls = new Set(resolvedImages.map((img) => img.url));
+        if (!validUrls.has(cleanDesignImg)) {
+          throw new HttpsError(
+            'invalid-argument',
+            'pendingMedia.designImage must match one of the validated Storage image URLs.'
+          );
+        }
+      }
+      resolvedDesignImage = cleanDesignImg;
+      resolvedDesignImageName =
+        optionalNullableString(pendingMediaInput.designImageName, 'pendingMedia.designImageName', {
+          maxLength: 240,
+        }) || resolvedImages[0]?.label || null;
+    } else if (validatedMedia.images !== undefined) {
+      resolvedDesignImage = resolvedImages[0]?.url || null;
+      resolvedDesignImageName = resolvedImages[0]?.label || null;
+    }
+
+    const nextStageHistory = appendStageCompletion(order.stageHistory, finalStage, now);
+    const resolvedCustomerPhone =
+      order.customerPhone || (customerSnap?.exists ? customerSnap.data().phone || '' : '');
+
+    const archivedItems =
+      Array.isArray(order.items) && order.items.length > 0
+        ? order.items.map((item) => ({
+            sku: item.sku || '',
+            name: item.name || order.productType || 'Garment Order',
+            productType: item.productType || item.category || order.productType || 'Garment',
+            category: item.category || item.productType || order.productType || 'Garment',
+            sizes: item.sizes || null,
+            qty: Number(item.qty) || 0,
+            sizeGrid: item.sizeGrid || null,
+            specs: item.specs || order.title || '',
+          }))
+        : [
+            {
+              sku: 'AP-01',
+              name: order.title || order.productType || 'Garment Order',
+              productType: order.productType || 'Garment',
+              category: order.productType || 'Garment',
+              sizes: null,
+              qty: Number(order.totalQty) || 0,
+              sizeGrid: order.sizeGrid || null,
+              specs: order.title || '',
+            },
+          ];
+
+    const archivedRecord = {
+      id: order.id,
+      orderId: order.id,
+      orderNumber: order.orderNumber || order.id,
+      billNo: order.billNo || null,
+      billNumber: order.billNumber || order.billNo || null,
+      customerId: order.customerId,
+      customerName: order.customerName,
+      partyName: order.partyName || order.customerName,
+      customerPhone: resolvedCustomerPhone,
+      productType: order.productType,
+      productTypes: Array.isArray(order.productTypes) && order.productTypes.length > 0
+        ? order.productTypes
+        : [order.productType],
+      title: order.title,
+      designer: order.designer || '',
+      cuttingMaster: order.cuttingMaster || '',
+      orderPlacedBy: order.orderPlacedBy || '',
+      partyBookingDate: order.partyBookingDate || order.createdAt,
+      factoryBookingDate: order.factoryBookingDate || order.createdAt,
+      orderCreatedAt: order.orderCreatedAt || `${order.createdAt}T00:00:00.000Z`,
+      createdAt: order.createdAt,
+      dueDate: order.dueDate || '',
+      dispatchedAt: now,
+      dispatchYear,
+      dispatchMonth,
+      dispatchDateKey,
+      isDispatched: true,
+      totalQty: Number(order.totalQty) || 0,
+      sizeGrid: order.sizeGrid || { half: {}, full: {} },
+      garmentItems: Array.isArray(order.garmentItems) ? order.garmentItems : [],
+      items: archivedItems,
+      designImage: resolvedDesignImage,
+      designImageName: resolvedDesignImageName,
+      images: resolvedImages,
+      documents: resolvedDocuments,
+      customerNote: order.customerNote || '',
+      internalNotes: order.internalNotes || '',
+      dispatchedByStaffId: actor.staffId,
+      stageId: finalStage.id,
+      stageHistory: nextStageHistory,
+    };
+
+    tx.set(db.collection('archivedOrders').doc(orderId), archivedRecord);
+    tx.delete(orderRef);
+    tx.set(
+      db.collection('customerOrders').doc(orderId),
+      buildCustomerOrderProjection(
+        {
+          ...order,
+          stageId: finalStage.id,
+          stageHistory: nextStageHistory,
+          updatedAt: now,
+        },
+        'dispatched',
+        now
+      )
+    );
+
+    writeAuditAndActivity(tx, db, {
+      actor,
+      timestamp: now,
+      audit: {
+        category: 'Orders',
+        actionType: 'order_dispatched',
+        actionLabel: 'Order marked as Dispatched',
+        crmSection: 'Order History',
+        partyName: order.customerName,
+        orderNumber: order.id,
+        previousValue: finalStage.name,
+        newValue: 'Dispatched · Archived',
+        description: `Marked ${order.customerName} (${order.id}) as Dispatched and archived to Order History.`,
+      },
+      activity: {
+        type: 'order_dispatched',
+        message: `Dispatched ${order.customerName} (${order.id}) to Order History`,
+        entityId: orderId,
+      },
+    });
+  });
+
+  if (previousOrderSnapshot) {
+    const removedPaths = collectRemovedStoragePaths(
+      previousOrderSnapshot,
+      validatedMedia.images,
+      validatedMedia.documents
+    );
+    await deleteStoragePathsBestEffort(removedPaths);
+  }
+
+  return { orderId, dispatchedAt: now, dispatchDateKey };
+});
+
+export const rebuildCustomerProjections = createCallable(
+  'rebuildCustomerProjections',
+  { timeoutSeconds: 60 },
+  async (request) => {
+  const caller = requireRole(request, ['admin']);
+  const payload = request.data === undefined || request.data === null ? {} : request.data;
+  assertPlainObject(payload, 'request');
+  rejectUnknownKeys(payload, ['orderId'], 'rebuildCustomerProjections');
+
+  const singleOrderId =
+    payload.orderId !== undefined && payload.orderId !== null && payload.orderId !== ''
+      ? requireNonEmptyString(payload.orderId, 'orderId', { maxLength: 64 })
+      : null;
+
+  const db = getFirestore();
+  const now = new Date().toISOString();
+  const actor = await resolveStaffActor(db, db, caller);
+
+  let rebuiltCount = 0;
+
+  if (singleOrderId) {
+    const [activeSnap, archivedSnap, existingProjSnap] = await Promise.all([
+      db.collection('orders').doc(singleOrderId).get(),
+      db.collection('archivedOrders').doc(singleOrderId).get(),
+      db.collection('customerOrders').doc(singleOrderId).get(),
+    ]);
+
+    if (activeSnap.exists) {
+      await db
+        .collection('customerOrders')
+        .doc(singleOrderId)
+        .set(buildCustomerOrderProjection(activeSnap.data(), 'active', null));
+      rebuiltCount = 1;
+    } else if (archivedSnap.exists) {
+      const archived = archivedSnap.data();
+      await db
+        .collection('customerOrders')
+        .doc(singleOrderId)
+        .set(buildCustomerOrderProjection(archived, 'dispatched', archived.dispatchedAt));
+      rebuiltCount = 1;
+    } else if (existingProjSnap.exists) {
+      await existingProjSnap.ref.delete();
+      rebuiltCount = 0;
+    } else {
+      throw new HttpsError('not-found', `Order ${singleOrderId} not found.`);
+    }
+  } else {
+    const [ordersSnap, archivedSnap, existingProjSnap] = await Promise.all([
+      db.collection('orders').get(),
+      db.collection('archivedOrders').get(),
+      db.collection('customerOrders').get(),
+    ]);
+
+    const ops = [];
+    const liveIds = new Set();
+
+    for (const docSnap of ordersSnap.docs) {
+      liveIds.add(docSnap.id);
+      ops.push({
+        type: 'set',
+        ref: db.collection('customerOrders').doc(docSnap.id),
+        data: buildCustomerOrderProjection(docSnap.data(), 'active', null),
+      });
+      rebuiltCount += 1;
+    }
+
+    for (const docSnap of archivedSnap.docs) {
+      if (liveIds.has(docSnap.id)) continue;
+      liveIds.add(docSnap.id);
+      const archived = docSnap.data();
+      ops.push({
+        type: 'set',
+        ref: db.collection('customerOrders').doc(docSnap.id),
+        data: buildCustomerOrderProjection(archived, 'dispatched', archived.dispatchedAt),
+      });
+      rebuiltCount += 1;
+    }
+
+    for (const projSnap of existingProjSnap.docs) {
+      if (!liveIds.has(projSnap.id)) {
+        ops.push({ type: 'delete', ref: projSnap.ref });
+      }
+    }
+
+    const CHUNK = 400;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      const batch = db.batch();
+      for (const op of ops.slice(i, i + CHUNK)) {
+        if (op.type === 'set') batch.set(op.ref, op.data);
+        else batch.delete(op.ref);
+      }
+      await batch.commit();
+    }
+  }
+
+  // Write audit log in a small transaction
+  await db.runTransaction(async (tx) => {
+    writeAuditAndActivity(tx, db, {
+      actor,
+      timestamp: now,
+      audit: {
+        category: 'Settings',
+        actionType: 'projections_rebuilt',
+        actionLabel: 'Rebuilt customer order projections',
+        crmSection: 'Settings',
+        partyName: null,
+        orderNumber: singleOrderId,
+        affectedRecord: singleOrderId ? `Order ${singleOrderId}` : 'All customerOrders',
+        previousValue: null,
+        newValue: `${rebuiltCount} projection(s) synced`,
+        description: singleOrderId
+          ? `Rebuilt customerOrders projection for ${singleOrderId}.`
+          : `Rebuilt ${rebuiltCount} customerOrders projection(s).`,
+      },
+      activity: {
+        type: 'projections_rebuilt',
+        message: `Rebuilt ${rebuiltCount} customer projection(s)`,
+        entityId: singleOrderId,
+      },
+    });
+  });
+
+  return { rebuiltCount };
+});

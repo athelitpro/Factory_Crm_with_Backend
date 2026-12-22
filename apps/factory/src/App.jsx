@@ -1,0 +1,800 @@
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  LayoutDashboard,
+  ClipboardList,
+  Factory,
+  Users,
+  UserCheck,
+  MessageSquare,
+  BarChart3,
+  Settings,
+  GitBranch,
+  Scissors,
+  Layers,
+  History,
+  ShieldCheck,
+  AlertCircle,
+  X,
+} from 'lucide-react';
+import {
+  ARCHIVE_START_YEAR,
+  DEFAULT_STAGES,
+  GARMENT_SIZES,
+} from '../../../shared/constants';
+import { extractFirebaseErrorMessage, isFirebaseConfigured } from '../../../shared/firebase';
+import { getCuttingStageId } from './services/crmRepository';
+import {
+  AUDIT_LOGS_PAGE_SIZE,
+  factoryApi,
+  fetchOlderAuditLogs,
+  signOutFactory,
+  subscribeArchivedOrders,
+  subscribeFactoryAuth,
+  subscribeFactoryWorkspace,
+} from './services/firebaseRepository';
+import { LoginPage } from './pages/LoginPage';
+import { AppShell } from './components/layout/AppShell';
+import { OverviewView } from './pages/OverviewView';
+import { OrdersView } from './pages/OrdersView';
+import { ProductionView } from './pages/ProductionView';
+import { CollectionLineView } from './pages/CollectionLineView';
+import { CuttingTablesView } from './pages/CuttingTablesView';
+import { OrderHistoryView } from './pages/OrderHistoryView';
+import { AuditTrailView } from './pages/AuditTrailView';
+import { CustomersView } from './pages/CustomersView';
+import { StaffView } from './pages/StaffView';
+import { CustomerMessagesView } from './pages/CustomerMessagesView';
+import { ReportsView } from './pages/ReportsView';
+import { SettingsView } from './pages/SettingsView';
+import { WorkflowStagesView } from './pages/WorkflowStagesView';
+import { NewOrderView } from './pages/NewOrderView';
+import { OrderDetailModal } from './components/orders/OrderDetailModal';
+
+const DEFAULT_FACTORY_SETTINGS = {
+  factoryName: 'AthleitPRO Garment Unit 01',
+  unitCode: 'AP-MUM-01',
+  dailyCapacityUnits: 1200,
+  defaultLeadTimeDays: 7,
+  qualityTargetPercent: 98.5,
+  notifyOnStageDelay: true,
+  customerPortalPublicTracking: true,
+};
+
+function mergeAuditPages(latestPage, existingLogs) {
+  const seen = new Set();
+  const merged = [];
+  for (const item of latestPage) {
+    if (!seen.has(item.auditId)) {
+      seen.add(item.auditId);
+      merged.push(item);
+    }
+  }
+  for (const item of existingLogs) {
+    if (!seen.has(item.auditId)) {
+      seen.add(item.auditId);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+export function App() {
+  const [user, setUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState('');
+
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState('');
+  const [actionError, setActionError] = useState('');
+
+  const [activePage, setActivePage] = useState('overview');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedOrderId, setSelectedOrderId] = useState(null);
+
+  const [stages, setStages] = useState(DEFAULT_STAGES);
+  const [garmentSizes, setGarmentSizes] = useState(GARMENT_SIZES);
+  const [orders, setOrders] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [staffList, setStaffList] = useState([]);
+  const [cuttingTables, setCuttingTables] = useState([]);
+  const [customerMessages, setCustomerMessages] = useState([]);
+  const [factorySettings, setFactorySettings] = useState(DEFAULT_FACTORY_SETTINGS);
+  const [activityLog, setActivityLog] = useState([]);
+
+  // Audit logs (admin-only, paginated)
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [hasMoreAuditLogs, setHasMoreAuditLogs] = useState(false);
+  const [loadingMoreAudit, setLoadingMoreAudit] = useState(false);
+
+  // Scoped Order History subscription
+  const currentYear = Math.max(ARCHIVE_START_YEAR, new Date().getFullYear());
+  const [archiveScope, setArchiveScope] = useState({
+    year: currentYear,
+    month: null,
+    dateKey: null,
+  });
+  const [archivedOrders, setArchivedOrders] = useState([]);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveError, setArchiveError] = useState('');
+
+  const loadedExtraAuditRef = useRef(false);
+
+  const resetWorkspaceState = useCallback(() => {
+    setStages(DEFAULT_STAGES);
+    setGarmentSizes(GARMENT_SIZES);
+    setOrders([]);
+    setCustomers([]);
+    setStaffList([]);
+    setCuttingTables([]);
+    setCustomerMessages([]);
+    setFactorySettings(DEFAULT_FACTORY_SETTINGS);
+    setActivityLog([]);
+    setAuditLogs([]);
+    setHasMoreAuditLogs(false);
+    setArchivedOrders([]);
+    setWorkspaceError('');
+    setActionError('');
+    setArchiveError('');
+    setSearchQuery('');
+    setSelectedOrderId(null);
+    loadedExtraAuditRef.current = false;
+  }, []);
+
+  // Auth listener
+  useEffect(() => {
+    const unsub = subscribeFactoryAuth(
+      (authUser) => {
+        setAuthError('');
+        if (!authUser) {
+          setUser(null);
+          resetWorkspaceState();
+          setWorkspaceLoading(false);
+        } else {
+          setUser((prev) => {
+            if (!prev || prev.uid !== authUser.uid) {
+              setActivePage('overview');
+              setSearchQuery('');
+              setSelectedOrderId(null);
+            }
+            return authUser;
+          });
+        }
+        setAuthLoading(false);
+      },
+      (errMsg) => {
+        setAuthError(errMsg);
+        setAuthLoading(false);
+      }
+    );
+    return () => unsub();
+  }, [resetWorkspaceState]);
+
+  // Role-aware Firestore real-time listeners
+  useEffect(() => {
+    if (!user?.role) return undefined;
+
+    setWorkspaceLoading(true);
+    setWorkspaceError('');
+
+    const unsub = subscribeFactoryWorkspace(user.role, {
+      onStages: setStages,
+      onOrders: setOrders,
+      onCuttingTables: setCuttingTables,
+      onActivityLog: setActivityLog,
+      onFactorySettings: (data) =>
+        setFactorySettings({ ...DEFAULT_FACTORY_SETTINGS, ...data }),
+      onGarmentSizes: setGarmentSizes,
+      onCustomers: setCustomers,
+      onStaffList: setStaffList,
+      onCustomerMessages: setCustomerMessages,
+      onAuditLogs: (latestPage, hasMore) => {
+        if (loadedExtraAuditRef.current) {
+          setAuditLogs((prev) => mergeAuditPages(latestPage, prev));
+        } else {
+          setAuditLogs(latestPage);
+          setHasMoreAuditLogs(hasMore);
+        }
+      },
+      onReady: () => setWorkspaceLoading(false),
+      onError: (msg) => {
+        setWorkspaceError(msg);
+        setWorkspaceLoading(false);
+      },
+    });
+
+    return () => unsub();
+  }, [user?.uid, user?.role]);
+
+  // Year/month/day-scoped Order History listener
+  useEffect(() => {
+    if (!user?.role) return undefined;
+
+    setArchiveLoading(true);
+    setArchiveError('');
+    const unsub = subscribeArchivedOrders(archiveScope, {
+      onData: (docs) => {
+        setArchivedOrders(docs);
+        setArchiveLoading(false);
+      },
+      onError: (msg) => {
+        setArchiveError(msg);
+        setArchiveLoading(false);
+      },
+    });
+
+    return () => unsub();
+  }, [user?.uid, user?.role, archiveScope]);
+
+  const handleLogin = (loggedInUser) => {
+    setAuthError('');
+    setUser(loggedInUser);
+    setSearchQuery('');
+    setSelectedOrderId(null);
+    setActivePage('overview');
+  };
+
+  const handleLogout = async () => {
+    try {
+      await signOutFactory();
+    } catch {
+      // Ignore sign-out errors and clear UI session
+    }
+    setUser(null);
+    resetWorkspaceState();
+  };
+
+  // Run direct button actions safely and surface errors cleanly
+  const runAction = async (fn, fallbackMessage) => {
+    setActionError('');
+    try {
+      return await fn();
+    } catch (err) {
+      const msg = extractFirebaseErrorMessage(err, fallbackMessage);
+      setActionError(msg);
+      throw new Error(msg);
+    }
+  };
+
+  // Load older audit logs beyond the initial 200 entries
+  const handleLoadMoreAuditLogs = async () => {
+    if (loadingMoreAudit || !hasMoreAuditLogs || auditLogs.length === 0) return;
+    const lastTimestamp = auditLogs[auditLogs.length - 1]?.timestamp;
+    if (!lastTimestamp) return;
+    setLoadingMoreAudit(true);
+    setActionError('');
+    try {
+      const { items, hasMore } = await fetchOlderAuditLogs(
+        lastTimestamp,
+        AUDIT_LOGS_PAGE_SIZE
+      );
+      loadedExtraAuditRef.current = true;
+      setAuditLogs((prev) => mergeAuditPages(prev, items));
+      setHasMoreAuditLogs(hasMore);
+    } catch (err) {
+      setActionError(extractFirebaseErrorMessage(err, 'Failed to load older audit entries.'));
+    } finally {
+      setLoadingMoreAudit(false);
+    }
+  };
+
+  // Order mutations
+  const handleCreateOrder = async (payload) => {
+    setActionError('');
+    const result = await factoryApi.createOrder(payload);
+    setActivePage('orders');
+    return result;
+  };
+
+  const handleUpdateOrder = async (orderId, patch) => {
+    setActionError('');
+    return factoryApi.updateOrder(orderId, patch);
+  };
+
+  const handleMoveOrderStage = async (orderId, targetStageId, customerNote) =>
+    runAction(
+      () => factoryApi.moveOrderStage(orderId, targetStageId, customerNote),
+      'Failed to move order stage.'
+    );
+
+  const handleDeleteOrder = async (orderId) => {
+    setActionError('');
+    return factoryApi.deleteOrder(orderId);
+  };
+
+  const handleMarkDispatched = async (orderId, pendingMedia) => {
+    setActionError('');
+    return factoryApi.markOrderDispatched(orderId, pendingMedia);
+  };
+
+  // Cutting table mutations
+  const handleAssignCuttingTable = async (orderId, tableId) =>
+    runAction(
+      () => factoryApi.assignCuttingTable(orderId, tableId),
+      'Failed to assign cutting table.'
+    );
+
+  const handleReassignCuttingTable = async (orderId, newTableId) =>
+    runAction(
+      () => factoryApi.reassignCuttingTable(orderId, newTableId),
+      'Failed to reassign cutting table.'
+    );
+
+  const handleStartCutting = async (orderId) =>
+    runAction(() => factoryApi.startCutting(orderId), 'Failed to start cutting.');
+
+  const handlePauseCutting = async (orderId) =>
+    runAction(() => factoryApi.pauseCutting(orderId), 'Failed to pause cutting.');
+
+  const handleResumeCutting = async (orderId) =>
+    runAction(() => factoryApi.resumeCutting(orderId), 'Failed to resume cutting.');
+
+  const handleCompleteCutting = async (orderId) =>
+    runAction(() => factoryApi.completeCutting(orderId), 'Failed to complete cutting.');
+
+  // Admin Cutting Table settings
+  const handleAddCuttingTable = async (name) => {
+    setActionError('');
+    return factoryApi.addCuttingTable(name);
+  };
+
+  const handleRenameCuttingTable = async (tableId, name) => {
+    setActionError('');
+    return factoryApi.renameCuttingTable(tableId, name);
+  };
+
+  const handleToggleCuttingTableActive = async (tableId, nextIsActive) =>
+    runAction(
+      () => factoryApi.toggleCuttingTableActive(tableId, nextIsActive),
+      'Failed to update cutting table state.'
+    );
+
+  const handleSetCuttingTableStatus = async (tableId, nextStatus) =>
+    runAction(
+      () => factoryApi.setCuttingTableStatus(tableId, nextStatus),
+      'Failed to update cutting table status.'
+    );
+
+  // Customers & Staff mutations (Admin)
+  const handleAddCustomer = async (cust) => {
+    setActionError('');
+    return factoryApi.addCustomer(cust);
+  };
+
+  const handleUpdateCustomer = async (customerId, patch) =>
+    runAction(
+      () => factoryApi.updateCustomer(customerId, patch),
+      'Failed to update customer account.'
+    );
+
+  const handleAddStaff = async (member) => {
+    setActionError('');
+    return factoryApi.createStaffAccount(member);
+  };
+
+  const handleUpdateStaff = async (staffId, patch) =>
+    runAction(
+      () => factoryApi.updateStaffAccount(staffId, patch),
+      'Failed to update staff account.'
+    );
+
+  // Workflow Stage mutations (Admin)
+  const handleAddStage = async (name, description) => {
+    setActionError('');
+    return factoryApi.addWorkflowStage(name, description);
+  };
+
+  const handleRenameStage = async (stageId, name, description) => {
+    setActionError('');
+    return factoryApi.renameWorkflowStage(stageId, name, description);
+  };
+
+  const handleMoveStageOrder = async (stageId, direction) =>
+    runAction(
+      () => factoryApi.moveWorkflowStageOrder(stageId, direction),
+      'Failed to reorder workflow stages.'
+    );
+
+  const handleDeleteStage = async (stageId) => {
+    setActionError('');
+    return factoryApi.deleteWorkflowStage(stageId);
+  };
+
+  const handleResetStages = async () => {
+    setActionError('');
+    return factoryApi.resetWorkflowStages();
+  };
+
+  // Factory Settings & Sizes (Admin)
+  const handleUpdateFactorySettings = async (patch) => {
+    setActionError('');
+    return factoryApi.updateFactorySettings(patch);
+  };
+
+  const handleUpdateSizes = async (nextSizes) => {
+    setActionError('');
+    return factoryApi.updateGarmentSizes(nextSizes);
+  };
+
+  const handleResetSizes = async () => {
+    setActionError('');
+    return factoryApi.updateGarmentSizes(GARMENT_SIZES);
+  };
+
+  // Customer Messages (Admin)
+  const handleMarkMessageReviewed = async (messageId) =>
+    factoryApi.markMessageReviewed(messageId);
+
+  const handleSelectOrderById = (orderId) => {
+    const found = orders.find((o) => o.id === orderId);
+    if (found) {
+      setSelectedOrderId(found.id);
+    } else {
+      setActivePage('order-history');
+    }
+  };
+
+  const handleTriggerNewOrder = () => {
+    setActivePage('new-order');
+  };
+
+  if (authLoading) {
+    return (
+      <div
+        style={{
+          minHeight: '100vh',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 12,
+          background: 'var(--color-bg-page)',
+          color: 'var(--color-ink-secondary)',
+          fontSize: 14,
+          fontWeight: 600,
+        }}
+      >
+        <div
+          style={{
+            width: 32,
+            height: 32,
+            borderRadius: '9999px',
+            border: '3px solid var(--color-blue-border)',
+            borderTopColor: 'var(--color-blue-primary)',
+            animation: 'spin 0.8s linear infinite',
+          }}
+        />
+        <span>Connecting to AthleitPRO Workspace...</span>
+        <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <LoginPage
+        onLogin={handleLogin}
+        externalError={authError}
+        firebaseConfigured={isFirebaseConfigured()}
+      />
+    );
+  }
+
+  const attentionCount = orders.filter((o) => o.attentionFlag).length;
+  const cuttingStageId = getCuttingStageId(stages);
+  const collectionLineCount = orders.filter(
+    (o) => o.stageId === cuttingStageId && !o.cuttingTableId
+  ).length;
+  const unreadMessagesCount = customerMessages.filter((m) => m.status === 'new').length;
+
+  let navItems = [];
+  if (user.role === 'admin') {
+    navItems = [
+      { id: 'overview', label: 'Overview', icon: LayoutDashboard, section: 'WORKSPACE', badge: attentionCount },
+      { id: 'orders', label: 'Orders', icon: ClipboardList, section: 'PRODUCTION' },
+      { id: 'collection-line', label: 'Collection Line', icon: Layers, section: 'PRODUCTION', badge: collectionLineCount },
+      { id: 'cutting-tables', label: 'Cutting Tables', icon: Scissors, section: 'PRODUCTION' },
+      { id: 'production', label: 'Production', icon: Factory, section: 'PRODUCTION' },
+      { id: 'stages', label: 'Workflow Stages', icon: GitBranch, section: 'PRODUCTION' },
+      { id: 'order-history', label: 'Order History', icon: History, section: 'RECORDS' },
+      { id: 'customers', label: 'Customers', icon: Users, section: 'PEOPLE' },
+      { id: 'messages', label: 'Messages', icon: MessageSquare, section: 'PEOPLE', badge: unreadMessagesCount },
+      { id: 'staff', label: 'Staff', icon: UserCheck, section: 'PEOPLE' },
+      { id: 'reports', label: 'Reports', icon: BarChart3, section: 'INSIGHTS' },
+      { id: 'audit-trail', label: 'Audit Trail', icon: ShieldCheck, section: 'INSIGHTS' },
+      { id: 'settings', label: 'Settings', icon: Settings, section: 'INSIGHTS' },
+    ];
+  } else if (user.role === 'staff') {
+    navItems = [
+      { id: 'overview', label: 'Overview', icon: LayoutDashboard, section: 'WORKSPACE', badge: attentionCount },
+      { id: 'orders', label: 'Orders', icon: ClipboardList, section: 'PRODUCTION' },
+      { id: 'collection-line', label: 'Collection Line', icon: Layers, section: 'PRODUCTION', badge: collectionLineCount },
+      { id: 'cutting-tables', label: 'Cutting Tables', icon: Scissors, section: 'PRODUCTION' },
+      { id: 'production', label: 'Production', icon: Factory, section: 'PRODUCTION' },
+      { id: 'order-history', label: 'Order History', icon: History, section: 'RECORDS' },
+      { id: 'settings', label: 'Settings', icon: Settings, section: 'ACCOUNT' },
+    ];
+  }
+
+  const currentNav =
+    activePage === 'new-order' && user.role === 'admin'
+      ? { id: 'new-order', label: 'New order' }
+      : navItems.find((n) => n.id === activePage) || navItems[0];
+  const selectedOrder = orders.find((o) => o.id === selectedOrderId) || null;
+
+  return (
+    <AppShell
+      user={user}
+      navItems={navItems}
+      activePage={currentNav.id}
+      onNavigate={(page) => {
+        setActionError('');
+        setActivePage(page);
+      }}
+      pageTitle={currentNav.label}
+      searchQuery={searchQuery}
+      onSearchChange={setSearchQuery}
+      showSearch={
+        currentNav.id !== 'settings' &&
+        currentNav.id !== 'reports' &&
+        currentNav.id !== 'new-order' &&
+        currentNav.id !== 'stages'
+      }
+      onLogout={handleLogout}
+      onNewOrder={handleTriggerNewOrder}
+    >
+      {workspaceError && (
+        <div className="ui-alert ui-alert--error" role="alert" style={{ marginBottom: 14 }}>
+          <AlertCircle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>{workspaceError}</span>
+        </div>
+      )}
+
+      {actionError && (
+        <div
+          className="ui-alert ui-alert--error"
+          role="alert"
+          style={{
+            marginBottom: 14,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <AlertCircle size={17} style={{ flexShrink: 0 }} />
+            <span>{actionError}</span>
+          </span>
+          <button
+            type="button"
+            className="ui-icon-btn"
+            onClick={() => setActionError('')}
+            aria-label="Dismiss error"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
+      {workspaceLoading && orders.length === 0 ? (
+        <div
+          style={{
+            padding: '56px 20px',
+            textAlign: 'center',
+            color: 'var(--color-ink-secondary)',
+            fontSize: 14,
+            fontWeight: 500,
+          }}
+        >
+          Syncing live factory workspace...
+        </div>
+      ) : (
+        <div key={currentNav.id} className="page-transition">
+          {currentNav.id === 'new-order' && user.role === 'admin' && (
+            <NewOrderView
+              orders={orders}
+              customers={customers}
+              staffList={staffList}
+              stages={stages}
+              garmentSizes={garmentSizes}
+              onCreateOrder={handleCreateOrder}
+              onCancel={() => setActivePage('orders')}
+            />
+          )}
+
+          {currentNav.id === 'overview' && (
+            <OverviewView
+              user={user}
+              orders={orders}
+              stages={stages}
+              customers={customers}
+              staffList={staffList}
+              factorySettings={factorySettings}
+              activityLog={activityLog}
+              searchQuery={searchQuery}
+              onSelectOrder={(o) => setSelectedOrderId(o.id)}
+              onNavigate={setActivePage}
+              onNewOrder={handleTriggerNewOrder}
+            />
+          )}
+
+          {currentNav.id === 'orders' && (
+            <OrdersView
+              user={user}
+              orders={orders}
+              stages={stages}
+              customers={customers}
+              staffList={staffList}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              onSelectOrder={(o) => setSelectedOrderId(o.id)}
+              onNewOrderPage={handleTriggerNewOrder}
+            />
+          )}
+
+          {currentNav.id === 'collection-line' && (
+            <CollectionLineView
+              orders={orders}
+              stages={stages}
+              customers={customers}
+              cuttingTables={cuttingTables}
+              searchQuery={searchQuery}
+              onSelectOrder={(o) => setSelectedOrderId(o.id)}
+              onAssignTable={handleAssignCuttingTable}
+              onNavigate={setActivePage}
+            />
+          )}
+
+          {currentNav.id === 'cutting-tables' && (
+            <CuttingTablesView
+              cuttingTables={cuttingTables}
+              orders={orders}
+              stages={stages}
+              customers={customers}
+              searchQuery={searchQuery}
+              onSelectOrder={(o) => setSelectedOrderId(o.id)}
+              onStartCutting={handleStartCutting}
+              onPauseCutting={handlePauseCutting}
+              onResumeCutting={handleResumeCutting}
+              onCompleteCutting={handleCompleteCutting}
+              onReassignTable={handleReassignCuttingTable}
+              onNavigate={setActivePage}
+            />
+          )}
+
+          {currentNav.id === 'production' && (
+            <ProductionView
+              user={user}
+              orders={orders}
+              stages={stages}
+              customers={customers}
+              staffList={staffList}
+              cuttingTables={cuttingTables}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              onSelectOrder={(o) => setSelectedOrderId(o.id)}
+              onNewOrderPage={handleTriggerNewOrder}
+            />
+          )}
+
+          {currentNav.id === 'order-history' && (
+            <OrderHistoryView
+              archivedOrders={archivedOrders}
+              customers={customers}
+              globalSearchQuery={searchQuery}
+              loading={archiveLoading}
+              error={archiveError}
+              onScopeChange={setArchiveScope}
+            />
+          )}
+
+          {currentNav.id === 'customers' && user.role === 'admin' && (
+            <CustomersView
+              customers={customers}
+              orders={orders}
+              stages={stages}
+              searchQuery={searchQuery}
+              onAddCustomer={handleAddCustomer}
+              onUpdateCustomer={handleUpdateCustomer}
+              onSelectOrder={(o) => setSelectedOrderId(o.id)}
+              onNewOrder={handleTriggerNewOrder}
+            />
+          )}
+
+          {currentNav.id === 'messages' && user.role === 'admin' && (
+            <CustomerMessagesView
+              messages={customerMessages}
+              globalSearchQuery={searchQuery}
+              onMarkReviewed={handleMarkMessageReviewed}
+              onSelectOrderById={handleSelectOrderById}
+            />
+          )}
+
+          {currentNav.id === 'staff' && user.role === 'admin' && (
+            <StaffView
+              staffList={staffList}
+              orders={orders}
+              stages={stages}
+              searchQuery={searchQuery}
+              onAddStaff={handleAddStaff}
+              onUpdateStaff={handleUpdateStaff}
+              onSelectOrder={(o) => setSelectedOrderId(o.id)}
+            />
+          )}
+
+          {currentNav.id === 'reports' && user.role === 'admin' && (
+            <ReportsView
+              orders={orders}
+              stages={stages}
+              customers={customers}
+              staffList={staffList}
+            />
+          )}
+
+          {currentNav.id === 'audit-trail' && user.role === 'admin' && (
+            <AuditTrailView
+              auditLogs={auditLogs}
+              staffList={staffList}
+              currentUser={user}
+              globalSearchQuery={searchQuery}
+              hasMore={hasMoreAuditLogs}
+              loadingMore={loadingMoreAudit}
+              onLoadMore={handleLoadMoreAuditLogs}
+            />
+          )}
+
+          {currentNav.id === 'stages' && user.role === 'admin' && (
+            <WorkflowStagesView
+              stages={stages}
+              orders={orders}
+              onAddStage={handleAddStage}
+              onRenameStage={handleRenameStage}
+              onDeleteStage={handleDeleteStage}
+              onMoveStageOrder={handleMoveStageOrder}
+              onResetStages={handleResetStages}
+            />
+          )}
+
+          {currentNav.id === 'settings' && (
+            <SettingsView
+              user={user}
+              factorySettings={factorySettings}
+              garmentSizes={garmentSizes}
+              cuttingTables={cuttingTables}
+              onUpdateFactorySettings={handleUpdateFactorySettings}
+              onUpdateSizes={handleUpdateSizes}
+              onResetSizes={handleResetSizes}
+              onAddCuttingTable={handleAddCuttingTable}
+              onRenameCuttingTable={handleRenameCuttingTable}
+              onToggleCuttingTableActive={handleToggleCuttingTableActive}
+              onSetCuttingTableStatus={handleSetCuttingTableStatus}
+            />
+          )}
+
+          <OrderDetailModal
+            order={selectedOrder}
+            stages={stages}
+            staffList={staffList}
+            garmentSizes={garmentSizes}
+            cuttingTables={cuttingTables}
+            orders={orders}
+            userRole={user.role}
+            onClose={() => setSelectedOrderId(null)}
+            onUpdateOrder={handleUpdateOrder}
+            onMoveOrderStage={handleMoveOrderStage}
+            onDeleteOrder={handleDeleteOrder}
+            onAssignCuttingTable={handleAssignCuttingTable}
+            onReassignCuttingTable={handleReassignCuttingTable}
+            onStartCutting={handleStartCutting}
+            onPauseCutting={handlePauseCutting}
+            onResumeCutting={handleResumeCutting}
+            onCompleteCutting={handleCompleteCutting}
+            onMarkDispatched={handleMarkDispatched}
+          />
+        </div>
+      )}
+    </AppShell>
+  );
+}
+
+export default App;

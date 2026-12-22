@@ -1,0 +1,46 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isFactoryUser() {
+      return isSignedIn()
+        && (request.auth.token.role == 'admin' || request.auth.token.role == 'staff');
+    }
+
+    function isValidImage() {
+      return request.resource != null
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType in ['image/png', 'image/jpeg', 'image/webp'];
+    }
+
+    function isValidPdf() {
+      return request.resource != null
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType == 'application/pdf';
+    }
+
+    // Order design reference images (PNG, JPEG, WebP; max 5 MB)
+    match /orders/{orderId}/images/{imageId} {
+      allow read: if isFactoryUser();
+      allow create, update: if isFactoryUser() && isValidImage();
+      allow delete: if isFactoryUser();
+    }
+
+    // Order specification PDF documents (PDF only; max 10 MB)
+    match /orders/{orderId}/documents/{documentId} {
+      allow read: if isFactoryUser();
+      allow create, update: if isFactoryUser() && isValidPdf();
+      allow delete: if isFactoryUser();
+    }
+
+    // Default deny for all other paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

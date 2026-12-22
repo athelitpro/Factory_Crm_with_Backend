@@ -1,0 +1,29 @@
+{
+  "name": "athelitpro-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Single-tenant Firebase backend (Firestore, Auth, Storage, Cloud Functions v2) for AthleitPRO CRM and Customer Portal.",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "emulators:start": "firebase emulators:start --config firebase.json --import=./emulator-data --export-on-exit=./emulator-data",
+    "emulators:export": "firebase emulators:export --config firebase.json ./emulator-data",
+    "bootstrap": "node scripts/bootstrap.js",
+    "bootstrap:demo": "node scripts/bootstrap.js --demo",
+    "verify:integrity": "node scripts/verify-integrity.js",
+    "lint:functions": "node -e \"import('node:fs').then(async fs=>{const {execSync}=await import('node:child_process');const walk=(d)=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.name==='node_modules'?[]:e.isDirectory()?walk(d+'/'+e.name):/\\.(m?js)$/.test(e.name)?[d+'/'+e.name]:[]);for(const f of walk('.'))execSync('node --check '+JSON.stringify(f),{stdio:'inherit'});console.log('Syntax check passed.');})\"",
+    "test:unit": "node --test tests/unit/*.test.mjs",
+    "test:rules": "firebase emulators:exec --config firebase.json --project demo-athelitpro --only auth,firestore,storage \"node --test tests/rules.test.mjs\"",
+    "test:functions": "firebase emulators:exec --config firebase.json --project demo-athelitpro --only auth,firestore,storage,functions \"node --test --test-concurrency=1 tests/functions/*.test.mjs\"",
+    "test:all": "firebase emulators:exec --config firebase.json --project demo-athelitpro --only auth,firestore,storage,functions \"node --test --test-concurrency=1 tests/rules.test.mjs tests/functions/*.test.mjs\""
+  },
+  "dependencies": {
+    "firebase-admin": "^13.2.0"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.1",
+    "firebase": "^11.4.0"
+  }
+}

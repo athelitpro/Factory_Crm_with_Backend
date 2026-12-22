@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "dev": "your-athelitpro-dev-project-id",
+    "prod": "your-athelitpro-prod-project-id"
+  }
+}

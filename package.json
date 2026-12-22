@@ -1,0 +1,17 @@
+{
+  "name": "athelitpro-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AthleitPRO Factory CRM and Customer Portal monorepo",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=apps/factory",
+    "dev:factory": "npm --prefix apps/factory run dev",
+    "dev:customer": "npm --prefix apps/customer run dev",
+    "build:factory": "npm --prefix apps/factory run build",
+    "build:customer": "npm --prefix apps/customer run build",
+    "build": "npm run build:factory && npm run build:customer"
+  }
+}

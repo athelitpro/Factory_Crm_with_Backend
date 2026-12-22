@@ -1,0 +1,460 @@
+import '../lib/init.js';
+import crypto from 'node:crypto';
+import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
+import { HttpsError } from 'firebase-functions/v2/https';
+import { requireRole, resolveStaffActor } from '../lib/auth.js';
+import { writeAuditAndActivity } from '../lib/audit.js';
+import { createCallable } from '../lib/callable.js';
+import {
+  AUTH_ROLES,
+  STAFF_DEPARTMENTS,
+  STAFF_SHIFTS,
+  STAFF_STATUSES,
+} from '../lib/constants.js';
+import { generateAndSendStaffPasswordSetupEmail } from '../lib/email.js';
+import {
+  extractIdempotencyKey,
+  readIdempotencyRecord,
+  writeIdempotencyRecord,
+} from '../lib/idempotency.js';
+import {
+  assertPlainObject,
+  optionalBoolean,
+  rejectUnknownKeys,
+  requireEmail,
+  requireEnum,
+  requireNonEmptyString,
+} from '../lib/validators.js';
+
+function deriveUsername(name, email) {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '.')
+    .replace(/^\.+|\.+$/g, '');
+  return slug || email.split('@')[0] || 'staff';
+}
+
+export const createStaffAccount = createCallable('createStaffAccount', async (request) => {
+  const caller = requireRole(request, ['admin']);
+  const data = assertPlainObject(request.data, 'request');
+  rejectUnknownKeys(
+    data,
+    ['name', 'email', 'password', 'authRole', 'role', 'department', 'shift', 'idempotencyKey'],
+    'createStaffAccount'
+  );
+
+  const idempotencyKey = extractIdempotencyKey(data.idempotencyKey);
+  const name = requireNonEmptyString(data.name, 'name', { maxLength: 120 });
+  const email = requireEmail(data.email, 'email');
+  const authRole = requireEnum(data.authRole, AUTH_ROLES, 'authRole');
+  const roleTitle = requireNonEmptyString(data.role, 'role', { maxLength: 120 });
+  const department = requireEnum(data.department, STAFF_DEPARTMENTS, 'department');
+  const shift = requireEnum(data.shift, STAFF_SHIFTS, 'shift');
+
+  let password;
+  if (data.password !== undefined && data.password !== null && data.password !== '') {
+    password = requireNonEmptyString(data.password, 'password', { maxLength: 128 });
+    if (password.length < 6) {
+      throw new HttpsError('invalid-argument', 'password must be at least 6 characters.');
+    }
+  } else {
+    password = `${crypto.randomBytes(16).toString('hex')}Aa1!`;
+  }
+
+  const db = getFirestore();
+  const auth = getAuth();
+
+  if (idempotencyKey) {
+    const existingIdem = await readIdempotencyRecord(db, db, {
+      scope: 'createStaffAccount',
+      key: idempotencyKey,
+      actorUid: caller.uid,
+    });
+    if (existingIdem?.exists && existingIdem.result) {
+      return existingIdem.result;
+    }
+  }
+
+  // Pre-check Firestore uniqueness & caller active state before creating Auth user
+  await resolveStaffActor(db, db, caller);
+  const existingStaffEmail = await db
+    .collection('staff')
+    .where('email', '==', email)
+    .limit(1)
+    .get();
+  if (!existingStaffEmail.empty) {
+    throw new HttpsError('already-exists', `A staff account for ${email} already exists.`);
+  }
+
+  let userRecord;
+  try {
+    userRecord = await auth.createUser({
+      email,
+      password,
+      displayName: name,
+      emailVerified: false,
+      disabled: false,
+    });
+  } catch (err) {
+    if (err?.code === 'auth/email-already-exists') {
+      throw new HttpsError('already-exists', `Email ${email} is already registered.`);
+    }
+    throw new HttpsError('internal', `Failed to create Auth user: ${err?.message || 'Unknown error'}`);
+  }
+
+  const staffId = `stf-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+  const now = new Date().toISOString();
+  let replayedResult = null;
+
+  try {
+    await auth.setCustomUserClaims(userRecord.uid, {
+      role: authRole,
+      staffId,
+    });
+
+    await db.runTransaction(async (tx) => {
+      const actor = await resolveStaffActor(tx, db, caller);
+      const idem = idempotencyKey
+        ? await readIdempotencyRecord(tx, db, {
+            scope: 'createStaffAccount',
+            key: idempotencyKey,
+            actorUid: caller.uid,
+          })
+        : null;
+      if (idem?.exists && idem.result) {
+        replayedResult = idem.result;
+        return;
+      }
+
+      const staffDoc = {
+        id: staffId,
+        uid: userRecord.uid,
+        name,
+        username: deriveUsername(name, email),
+        email,
+        authRole,
+        role: roleTitle,
+        department,
+        shift,
+        status: 'Active',
+        disabled: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      tx.set(db.collection('staff').doc(staffId), staffDoc);
+
+      writeAuditAndActivity(tx, db, {
+        actor,
+        timestamp: now,
+        audit: {
+          category: 'Staff',
+          actionType: 'staff_created',
+          actionLabel: 'Created staff account',
+          crmSection: 'Staff',
+          partyName: null,
+          orderNumber: null,
+          affectedRecord: `${name} (${roleTitle})`,
+          previousValue: null,
+          newValue: `${name} · ${authRole} · ${department}`,
+          description: `Created ${authRole} account for ${name} (${email}).`,
+        },
+        activity: {
+          type: 'staff_added',
+          message: `Added staff member ${name}`,
+          entityId: staffId,
+        },
+      });
+
+      if (idem?.ref) {
+        writeIdempotencyRecord(tx, idem.ref, {
+          scope: 'createStaffAccount',
+          key: idempotencyKey,
+          actorUid: caller.uid,
+          result: { staffId, uid: userRecord.uid, passwordSetupEmailSent: false },
+          now,
+        });
+      }
+    });
+  } catch (err) {
+    await auth.deleteUser(userRecord.uid).catch(() => null);
+    if (err instanceof HttpsError) throw err;
+    throw new HttpsError('internal', `Failed to persist staff record: ${err?.message || 'Unknown error'}`);
+  }
+
+  if (replayedResult) {
+    await auth.deleteUser(userRecord.uid).catch(() => null);
+    return replayedResult;
+  }
+
+  let passwordSetupEmailSent = false;
+  try {
+    const emailResult = await generateAndSendStaffPasswordSetupEmail({ email, name });
+    passwordSetupEmailSent = emailResult.sent;
+  } catch {
+    passwordSetupEmailSent = false;
+  }
+
+  return {
+    staffId,
+    uid: userRecord.uid,
+    passwordSetupEmailSent,
+  };
+});
+
+export const updateStaffAccount = createCallable('updateStaffAccount', async (request) => {
+  const caller = requireRole(request, ['admin']);
+  const data = assertPlainObject(request.data, 'request');
+  rejectUnknownKeys(data, ['staffId', 'patch'], 'updateStaffAccount');
+
+  const staffId = requireNonEmptyString(data.staffId, 'staffId', { maxLength: 80 });
+  const patch = assertPlainObject(data.patch, 'patch');
+  rejectUnknownKeys(
+    patch,
+    ['name', 'email', 'authRole', 'role', 'department', 'shift', 'status', 'disabled'],
+    'updateStaffAccount.patch'
+  );
+
+  if (Object.keys(patch).length === 0) {
+    throw new HttpsError('invalid-argument', 'At least one field must be provided in patch.');
+  }
+
+  const normalizedPatch = {};
+  if (patch.name !== undefined) {
+    normalizedPatch.name = requireNonEmptyString(patch.name, 'patch.name', { maxLength: 120 });
+  }
+  if (patch.email !== undefined) {
+    normalizedPatch.email = requireEmail(patch.email, 'patch.email');
+  }
+  if (patch.authRole !== undefined) {
+    normalizedPatch.authRole = requireEnum(patch.authRole, AUTH_ROLES, 'patch.authRole');
+  }
+  if (patch.role !== undefined) {
+    normalizedPatch.role = requireNonEmptyString(patch.role, 'patch.role', { maxLength: 120 });
+  }
+  if (patch.department !== undefined) {
+    normalizedPatch.department = requireEnum(
+      patch.department,
+      STAFF_DEPARTMENTS,
+      'patch.department'
+    );
+  }
+  if (patch.shift !== undefined) {
+    normalizedPatch.shift = requireEnum(patch.shift, STAFF_SHIFTS, 'patch.shift');
+  }
+  if (patch.status !== undefined) {
+    normalizedPatch.status = requireEnum(patch.status, STAFF_STATUSES, 'patch.status');
+  }
+  if (patch.disabled !== undefined) {
+    normalizedPatch.disabled = optionalBoolean(patch.disabled, 'patch.disabled', false);
+  }
+
+  const db = getFirestore();
+  const auth = getAuth();
+  const now = new Date().toISOString();
+
+  let targetUid = null;
+  let nextAuthRole = null;
+  let roleChanged = false;
+  let authEmailChanged = false;
+  let disabledChanged = false;
+  let nextDisabled = false;
+  let nextDisplayName = null;
+  let nextEmail = null;
+
+  await db.runTransaction(async (tx) => {
+    const actor = await resolveStaffActor(tx, db, caller);
+    const staffRef = db.collection('staff').doc(staffId);
+    const staffSnap = await tx.get(staffRef);
+    if (!staffSnap.exists) {
+      throw new HttpsError('not-found', `Staff member ${staffId} not found.`);
+    }
+    const existing = staffSnap.data();
+
+    const effectiveNextRole = normalizedPatch.authRole || existing.authRole || 'staff';
+    const effectiveNextDisabled =
+      normalizedPatch.disabled !== undefined
+        ? normalizedPatch.disabled
+        : Boolean(existing.disabled);
+
+    const losingAdminCapability =
+      (existing.authRole === 'admin' && existing.disabled !== true) &&
+      (effectiveNextRole !== 'admin' || effectiveNextDisabled === true);
+
+    if (losingAdminCapability) {
+      if (actor.staffId === staffId) {
+        throw new HttpsError(
+          'failed-precondition',
+          'You cannot demote or disable your own admin account.'
+        );
+      }
+
+      const activeAdminsSnap = await tx.get(
+        db.collection('staff').where('authRole', '==', 'admin')
+      );
+      const remainingAdmins = activeAdminsSnap.docs.filter(
+        (d) => d.id !== staffId && d.data().disabled !== true
+      );
+      if (remainingAdmins.length === 0) {
+        throw new HttpsError(
+          'failed-precondition',
+          'At least one enabled Admin account must remain.'
+        );
+      }
+    }
+
+    if (normalizedPatch.email && normalizedPatch.email !== existing.email) {
+      const dupEmailSnap = await tx.get(
+        db.collection('staff').where('email', '==', normalizedPatch.email).limit(2)
+      );
+      if (dupEmailSnap.docs.some((d) => d.id !== staffId)) {
+        throw new HttpsError(
+          'already-exists',
+          `Email ${normalizedPatch.email} is already in use by another staff member.`
+        );
+      }
+      authEmailChanged = true;
+      nextEmail = normalizedPatch.email;
+    }
+
+    if (normalizedPatch.name && normalizedPatch.name !== existing.name) {
+      nextDisplayName = normalizedPatch.name;
+    }
+
+    targetUid = existing.uid;
+    nextAuthRole = effectiveNextRole;
+    nextDisabled = effectiveNextDisabled;
+    roleChanged =
+      normalizedPatch.authRole !== undefined && normalizedPatch.authRole !== existing.authRole;
+    disabledChanged =
+      normalizedPatch.disabled !== undefined &&
+      normalizedPatch.disabled !== Boolean(existing.disabled);
+
+    tx.update(staffRef, {
+      ...normalizedPatch,
+      updatedAt: now,
+    });
+
+    const prevSummary = `${existing.authRole} · ${existing.status}${existing.disabled ? ' · Disabled' : ''}`;
+    const nextSummary = `${nextAuthRole} · ${normalizedPatch.status || existing.status}${effectiveNextDisabled ? ' · Disabled' : ''}`;
+
+    writeAuditAndActivity(tx, db, {
+      actor,
+      timestamp: now,
+      audit: {
+        category: 'Staff',
+        actionType: 'staff_updated',
+        actionLabel: disabledChanged
+          ? effectiveNextDisabled
+            ? 'Disabled staff account'
+            : 'Enabled staff account'
+          : 'Updated staff account',
+        crmSection: 'Staff',
+        partyName: null,
+        orderNumber: null,
+        affectedRecord: normalizedPatch.name || existing.name,
+        previousValue: prevSummary,
+        newValue: nextSummary,
+        description: `Updated staff profile/permissions for ${normalizedPatch.name || existing.name}.`,
+      },
+      activity: {
+        type: 'staff_updated',
+        message: `Updated staff member ${normalizedPatch.name || existing.name}`,
+        entityId: staffId,
+      },
+    });
+  });
+
+  if (targetUid) {
+    const authUpdates = {};
+    if (authEmailChanged) authUpdates.email = nextEmail;
+    if (nextDisplayName) authUpdates.displayName = nextDisplayName;
+    if (disabledChanged) authUpdates.disabled = nextDisabled;
+
+    if (Object.keys(authUpdates).length > 0) {
+      await auth.updateUser(targetUid, authUpdates);
+    }
+
+    if (roleChanged) {
+      await auth.setCustomUserClaims(targetUid, {
+        role: nextAuthRole,
+        staffId,
+      });
+      await auth.revokeRefreshTokens(targetUid);
+    } else if (authEmailChanged || disabledChanged) {
+      await auth.revokeRefreshTokens(targetUid);
+    }
+  }
+
+  return { staffId };
+});
+
+export const resendStaffPasswordSetupEmail = createCallable(
+  'resendStaffPasswordSetupEmail',
+  async (request) => {
+    const caller = requireRole(request, ['admin']);
+    const data = assertPlainObject(request.data, 'request');
+    rejectUnknownKeys(data, ['staffId'], 'resendStaffPasswordSetupEmail');
+
+    const staffId = requireNonEmptyString(data.staffId, 'staffId', { maxLength: 80 });
+    const db = getFirestore();
+    const now = new Date().toISOString();
+
+    let targetStaff = null;
+
+    await db.runTransaction(async (tx) => {
+      const actor = await resolveStaffActor(tx, db, caller);
+      const staffSnap = await tx.get(db.collection('staff').doc(staffId));
+      if (!staffSnap.exists) {
+        throw new HttpsError('not-found', `Staff member ${staffId} not found.`);
+      }
+      const staff = staffSnap.data();
+      if (staff.disabled === true) {
+        throw new HttpsError(
+          'failed-precondition',
+          'Cannot send a password setup email to a disabled staff account.'
+        );
+      }
+      if (!staff.email) {
+        throw new HttpsError(
+          'failed-precondition',
+          'Staff account does not have an email address.'
+        );
+      }
+      targetStaff = staff;
+
+      writeAuditAndActivity(tx, db, {
+        actor,
+        timestamp: now,
+        audit: {
+          category: 'Staff',
+          actionType: 'staff_password_reset_sent',
+          actionLabel: 'Sent password setup link',
+          crmSection: 'Staff',
+          partyName: null,
+          orderNumber: null,
+          affectedRecord: staff.name,
+          previousValue: null,
+          newValue: staff.email,
+          description: `Generated password setup link for ${staff.name} (${staff.email}).`,
+        },
+        activity: {
+          type: 'staff_updated',
+          message: `Sent password setup link to ${staff.name}`,
+          entityId: staffId,
+        },
+      });
+    });
+
+    const emailResult = await generateAndSendStaffPasswordSetupEmail({
+      email: targetStaff.email,
+      name: targetStaff.name,
+    });
+
+    return {
+      staffId,
+      sent: Boolean(emailResult?.sent),
+    };
+  }
+);

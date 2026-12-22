@@ -1,0 +1,51 @@
+:root {
+  /* Core Palette: Blue, White, Black */
+  --color-bg-page: #f5f8fd;
+  --color-bg-subtle: #eef4fc;
+  --color-bg-surface: #ffffff;
+  --color-bg-muted: #f8fafc;
+
+  --color-ink-primary: #0b162c;
+  --color-ink-secondary: #334155;
+  --color-ink-muted: #64748b;
+  --color-ink-subtle: #94a3b8;
+
+  --color-blue-primary: #0b5ed7;
+  --color-blue-hover: #094bb0;
+  --color-blue-active: #084298;
+  --color-blue-soft: #e8f1fd;
+  --color-blue-tint: #f0f6ff;
+  --color-blue-border: #bfd7fb;
+
+  --color-border: #e2e8f0;
+  --color-border-strong: #cbd5e1;
+
+  /* Restrained Semantic Tones */
+  --color-success-bg: #ecfdf5;
+  --color-success-ink: #047857;
+  --color-success-border: #a7f3d0;
+
+  --color-warning-bg: #fffbeb;
+  --color-warning-ink: #b45309;
+  --color-warning-border: #fde68a;
+
+  --color-danger-bg: #fef2f2;
+  --color-danger-ink: #b91c1c;
+  --color-danger-border: #fecaca;
+
+  /* Typography */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+
+  /* Radii */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius-pill: 9999px;
+
+  /* Shadows */
+  --shadow-card: 0 1px 3px rgba(11, 22, 44, 0.04), 0 1px 2px rgba(11, 22, 44, 0.02);
+  --shadow-elevated: 0 14px 38px -10px rgba(11, 22, 44, 0.09), 0 4px 12px -4px rgba(11, 22, 44, 0.04);
+  --shadow-pill: 0 4px 14px rgba(11, 22, 44, 0.08);
+  --shadow-focus: 0 0 0 3px rgba(11, 94, 215, 0.16);
+}

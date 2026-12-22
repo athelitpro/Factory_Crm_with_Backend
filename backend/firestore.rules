@@ -1,0 +1,148 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Auth & Custom Claim Helpers
+    // Custom claims contract:
+    //   { role: 'admin' | 'staff' | 'customer', staffId?: string, customerId?: string }
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function role() {
+      return isSignedIn() ? request.auth.token.role : null;
+    }
+
+    function isAdmin() {
+      return role() == 'admin';
+    }
+
+    function isStaff() {
+      return role() == 'staff';
+    }
+
+    function isFactoryUser() {
+      return isAdmin() || isStaff();
+    }
+
+    function isCustomer() {
+      return role() == 'customer'
+        && request.auth.token.customerId is string
+        && request.auth.token.customerId != '';
+    }
+
+    function isCustomerPortalEnabled() {
+      return exists(/databases/$(database)/documents/customers/$(request.auth.token.customerId))
+        && get(/databases/$(database)/documents/customers/$(request.auth.token.customerId)).data.portalEnabled == true;
+    }
+
+    function ownsCustomerOrder() {
+      return isCustomer()
+        && isCustomerPortalEnabled()
+        && resource.data.customerId == request.auth.token.customerId;
+    }
+
+    // -------------------------------------------------------------------------
+    // Operational Collections (Factory CRM: Admin & Staff read-only)
+    // All mutations execute via Admin SDK inside callable Cloud Functions.
+    // -------------------------------------------------------------------------
+    match /orders/{orderId} {
+      allow read: if isFactoryUser();
+      allow write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    match /archivedOrders/{orderId} {
+      allow read: if isFactoryUser();
+      allow write: if false;
+    }
+
+    match /cuttingTables/{tableId} {
+      allow read: if isFactoryUser();
+      allow write: if false;
+    }
+
+    match /activityLogs/{activityId} {
+      allow read: if isFactoryUser();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Workflow Stages (Shared read for all signed-in users: Admin, Staff, Customer)
+    // -------------------------------------------------------------------------
+    match /workflowStages/{stageId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Customer-Safe Order Projection (Admin OR owning Customer only)
+    // Staff and other customers are explicitly denied.
+    // -------------------------------------------------------------------------
+    match /customerOrders/{orderId} {
+      allow read: if isAdmin() || ownsCustomerOrder();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Admin-Only Collections (Sensitive PII, Staff Records, Audit & Messages)
+    // -------------------------------------------------------------------------
+    match /customers/{customerId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /staff/{staffId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /auditLogs/{auditId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /customerMessages/{messageId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Factory Settings
+    // - factorySettings/default: readable by Admin & Staff
+    // - factorySettings/counters (and any other doc): readable by Admin only
+    // -------------------------------------------------------------------------
+    match /factorySettings/{docId} {
+      allow read: if isAdmin() || (isStaff() && docId == 'default');
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Server-Only Internal Collections (Rate Limiting, Idempotency, Mail Queue)
+    // -------------------------------------------------------------------------
+    match /rateLimits/{docId} {
+      allow read, write: if false;
+    }
+
+    match /idempotencyKeys/{docId} {
+      allow read, write: if false;
+    }
+
+    match /mail/{docId} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Default Deny Fallback
+    // -------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
