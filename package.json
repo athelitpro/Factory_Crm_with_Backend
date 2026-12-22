@@ -13,5 +13,8 @@
     "build:factory": "npm --prefix apps/factory run build",
     "build:customer": "npm --prefix apps/customer run build",
     "build": "npm run build:factory && npm run build:customer"
+  },
+  "dependencies": {
+    "firebase": "^13.5.1"
   }
 }
