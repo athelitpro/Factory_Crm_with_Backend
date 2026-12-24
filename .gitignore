@@ -1,14 +1,27 @@
+# Dependencies
 node_modules/
-functions/node_modules/
+**/node_modules/
+
+# Build outputs
 dist/
+**/dist/
 coverage/
-.firebase/
-emulator-data/
+
+# Environment files (keep *.example templates)
 .env
 .env.*
+**/.env
+**/.env.*
 !.env.example
 !**/.env.example
 *.local
+
+# Firebase & Google Cloud credentials / emulator / debug logs
+.firebase/
+emulator-data/
+service-account*.json
+*service-account*.json
+*firebase-adminsdk*.json
 firebase-debug.log
 firebase-debug.*.log
 firestore-debug.log
@@ -16,11 +29,12 @@ ui-debug.log
 pubsub-debug.log
 database-debug.log
 *.log
-service-account*.json
-*service-account*.json
-*firebase-adminsdk*.json
+
+# Vercel
+.vercel/
+
+# OS & Editor files
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
-.env.local
