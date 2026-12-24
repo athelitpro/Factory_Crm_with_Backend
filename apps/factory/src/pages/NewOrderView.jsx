@@ -104,6 +104,21 @@ export function NewOrderView({
     };
   }, []);
 
+  // Live auto-refresh if another operator claims the previewed order/bill number while this form is open
+  useEffect(() => {
+    if (numbersDirtyRef.current || submitting || !orderNumber) return;
+    const cleanOrd = orderNumber.trim().toUpperCase();
+    const cleanBill = billNo.trim().toUpperCase();
+    const taken = orders.some(
+      (o) =>
+        String(o.id || '').toUpperCase() === cleanOrd ||
+        (cleanBill && String(o.billNo || '').toUpperCase() === cleanBill)
+    );
+    if (taken) {
+      loadPreviewNumbers(false);
+    }
+  }, [orders, orderNumber, billNo, submitting]);
+
   useEffect(() => {
     if (customerMode === 'existing' && !customerId && customers.length > 0) {
       setCustomerId(customers[0].id);
@@ -248,14 +263,16 @@ export function NewOrderView({
     e?.preventDefault();
     if (submitting) return;
 
-    const cleanOrdNo = orderNumber.trim().toUpperCase();
-    const cleanBillNo = billNo.trim().toUpperCase();
+    let cleanOrdNo = orderNumber.trim().toUpperCase();
+    let cleanBillNo = billNo.trim().toUpperCase();
     if (!cleanOrdNo || !cleanBillNo) {
       setError('Order number and Bill no are required.');
       return;
     }
-    if (orders.some((o) => o.id.toUpperCase() === cleanOrdNo)) {
-      setError(`Order number ${cleanOrdNo} already exists. Please use a unique order number.`);
+    if (numbersDirtyRef.current && orders.some((o) => o.id.toUpperCase() === cleanOrdNo)) {
+      setError(
+        `Order number ${cleanOrdNo} has already been assigned to another order. Please enter a different order number.`
+      );
       return;
     }
     if (!resolvedPartyName) {
@@ -306,58 +323,99 @@ export function NewOrderView({
     setUploadProgress(0);
 
     try {
-      let uploadedMeta = null;
-      if (pendingImageFile) {
-        uploadedMeta = await uploadOrderImage(cleanOrdNo, pendingImageFile, setUploadProgress);
+      const attemptCreate = async (targetOrdNo, targetBillNo, idemKey) => {
+        let uploadedMeta = null;
+        if (pendingImageFile) {
+          uploadedMeta = await uploadOrderImage(targetOrdNo, pendingImageFile, setUploadProgress);
+        }
+
+        const payload = {
+          idempotencyKey: idemKey,
+          orderNumber: targetOrdNo,
+          billNo: targetBillNo,
+          customerMode,
+          ...(customerMode === 'existing'
+            ? { customerId }
+            : {
+                partyName: resolvedPartyName,
+                customerPhone: customerPhone.trim(),
+                contactPerson: orderPlacedBy.trim() || resolvedPartyName,
+                ...(customerEmail.trim() ? { customerEmail: customerEmail.trim() } : {}),
+                ...(customerCity.trim() ? { customerCity: customerCity.trim() } : {}),
+                customerSegment,
+              }),
+          productTypes: selectedTypes,
+          title: cleanTitle,
+          designer: designer.trim(),
+          cuttingMaster: cuttingMaster.trim(),
+          orderPlacedBy: orderPlacedBy.trim() || resolvedPartyName,
+          partyBookingDate,
+          factoryBookingDate,
+          dueDate,
+          markUrgent,
+          sizeGrid: combinedSizeGrid,
+          garmentItems: garmentBreakdowns.map((g) => ({
+            productType: g.productType,
+            sizeGrid: g.sizeGrid,
+            qty: g.grandTotal,
+          })),
+          items,
+          internalNotes: internalNotes.trim(),
+          ...(uploadedMeta
+            ? {
+                designImage: uploadedMeta.url,
+                designImageName: uploadedMeta.label,
+                designImageMeta: uploadedMeta,
+                images: [uploadedMeta],
+              }
+            : {}),
+        };
+
+        await onCreateOrder(payload);
+      };
+
+      // If user did not manually override order/bill numbers, refresh right before upload & submit
+      if (!numbersDirtyRef.current) {
+        try {
+          const fresh = await factoryApi.previewNextNumbers();
+          if (fresh?.nextOrderNumber) {
+            cleanOrdNo = fresh.nextOrderNumber;
+            setOrderNumber(cleanOrdNo);
+          }
+          if (fresh?.nextBillNumber) {
+            cleanBillNo = fresh.nextBillNumber;
+            setBillNo(cleanBillNo);
+          }
+        } catch {
+          // Proceed with current numbers if preview fails
+        }
       }
 
       if (!submitIdempotencyKeyRef.current) {
         submitIdempotencyKeyRef.current = createIdempotencyKey('ord');
       }
 
-      const payload = {
-        idempotencyKey: submitIdempotencyKeyRef.current,
-        orderNumber: cleanOrdNo,
-        billNo: cleanBillNo,
-        customerMode,
-        ...(customerMode === 'existing'
-          ? { customerId }
-          : {
-              partyName: resolvedPartyName,
-              customerPhone: customerPhone.trim(),
-              contactPerson: orderPlacedBy.trim() || resolvedPartyName,
-              ...(customerEmail.trim() ? { customerEmail: customerEmail.trim() } : {}),
-              ...(customerCity.trim() ? { customerCity: customerCity.trim() } : {}),
-              customerSegment,
-            }),
-        productTypes: selectedTypes,
-        title: cleanTitle,
-        designer: designer.trim(),
-        cuttingMaster: cuttingMaster.trim(),
-        orderPlacedBy: orderPlacedBy.trim() || resolvedPartyName,
-        partyBookingDate,
-        factoryBookingDate,
-        dueDate,
-        markUrgent,
-        sizeGrid: combinedSizeGrid,
-        garmentItems: garmentBreakdowns.map((g) => ({
-          productType: g.productType,
-          sizeGrid: g.sizeGrid,
-          qty: g.grandTotal,
-        })),
-        items,
-        internalNotes: internalNotes.trim(),
-        ...(uploadedMeta
-          ? {
-              designImage: uploadedMeta.url,
-              designImageName: uploadedMeta.label,
-              designImageMeta: uploadedMeta,
-              images: [uploadedMeta],
-            }
-          : {}),
-      };
-
-      await onCreateOrder(payload);
+      try {
+        await attemptCreate(cleanOrdNo, cleanBillNo, submitIdempotencyKeyRef.current);
+      } catch (err) {
+        const isAlreadyExists = String(err?.code || '').includes('already-exists');
+        if (isAlreadyExists && !numbersDirtyRef.current) {
+          // Sub-second race: another operator just claimed that number; auto-advance and retry once
+          const fresh = await factoryApi.previewNextNumbers();
+          const retryOrd = fresh?.nextOrderNumber || cleanOrdNo;
+          const retryBill = fresh?.nextBillNumber || cleanBillNo;
+          setOrderNumber(retryOrd);
+          setBillNo(retryBill);
+          submitIdempotencyKeyRef.current = createIdempotencyKey('ord');
+          await attemptCreate(retryOrd, retryBill, submitIdempotencyKeyRef.current);
+        } else if (isAlreadyExists) {
+          throw new Error(
+            `Order number ${cleanOrdNo} or Bill ${cleanBillNo} was just assigned to another order. Please update the number and try again.`
+          );
+        } else {
+          throw err;
+        }
+      }
       submitIdempotencyKeyRef.current = null;
     } catch (err) {
       setError(extractFirebaseErrorMessage(err, 'Unable to create order.'));

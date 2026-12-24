@@ -84,7 +84,11 @@ export async function sendCustomerOtp(phoneInput, containerId = 'customer-recapt
   }
 }
 
-export async function verifyCustomerOtpAndClaim(confirmationResult, otpCode) {
+export async function verifyCustomerOtpAndClaim(
+  confirmationResult,
+  otpCode,
+  { deferNotify = false } = {}
+) {
   if (!confirmationResult) {
     throw new Error('OTP session expired. Please request a new code.');
   }
@@ -106,7 +110,7 @@ export async function verifyCustomerOtpAndClaim(confirmationResult, otpCode) {
     }
 
     const mappedUser = {
-      uid: cred.user.uid,
+      uid: fbUserId(cred.user),
       role: 'customer',
       customerId: profile?.customerId || claims.customerId,
       customerName: profile?.customerName || 'Customer Account',
@@ -115,9 +119,19 @@ export async function verifyCustomerOtpAndClaim(confirmationResult, otpCode) {
     };
     cachedProfile = mappedUser;
     clearCustomerRecaptcha();
+    if (deferNotify) {
+      return {
+        user: mappedUser,
+        commitSession: () => {
+          claimingInProgress = false;
+          notifyAuthSubscribers(mappedUser);
+        },
+      };
+    }
     notifyAuthSubscribers(mappedUser);
-    return mappedUser;
+    return { user: mappedUser };
   } catch (err) {
+    claimingInProgress = false;
     cachedProfile = null;
     try {
       if (auth?.currentUser) {
@@ -131,8 +145,14 @@ export async function verifyCustomerOtpAndClaim(confirmationResult, otpCode) {
       extractFirebaseErrorMessage(err, 'Unable to verify OTP or customer portal access.')
     );
   } finally {
-    claimingInProgress = false;
+    if (!deferNotify) {
+      claimingInProgress = false;
+    }
   }
+}
+
+function fbUserId(u) {
+  return u?.uid || '';
 }
 
 export async function signOutCustomer() {

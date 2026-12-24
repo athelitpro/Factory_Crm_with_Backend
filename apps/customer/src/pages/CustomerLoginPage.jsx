@@ -1,5 +1,12 @@
-import React, { useState, useEffect } from 'react';
-import { Phone, KeyRound, ArrowRight, AlertCircle, RotateCcw } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  ArrowRight,
+  AlertCircle,
+  RotateCcw,
+  CheckCircle2,
+  Loader2,
+  ShieldCheck,
+} from 'lucide-react';
 import {
   formatIndianPhoneDisplay,
   normalizeIndianPhoneDigits,
@@ -11,20 +18,24 @@ import {
 } from '../services/customerFirebase';
 import { BrandLogo } from '../components/ui/BrandLogo';
 import { Button } from '../components/ui/Button';
-import { Input } from '../components/ui/Input';
+import './CustomerLoginPage.css';
 
 const RESEND_COOLDOWN_SECONDS = 30;
 
 export function CustomerLoginPage({ initialError = '', onClearError }) {
   const [mobile, setMobile] = useState('');
   const [otpSent, setOtpSent] = useState(false);
+  const [otpDeliveryState, setOtpDeliveryState] = useState('idle'); // 'idle' | 'sending' | 'sent' | 'error'
   const [displayPhone, setDisplayPhone] = useState('');
   const [confirmationResult, setConfirmationResult] = useState(null);
-  const [otpCode, setOtpCode] = useState('');
-  const [sendingOtp, setSendingOtp] = useState(false);
+  const [otpDigits, setOtpDigits] = useState(['', '', '', '', '', '']);
   const [verifyingOtp, setVerifyingOtp] = useState(false);
+  const [verifiedPartyName, setVerifiedPartyName] = useState('');
   const [resendCooldown, setResendCooldown] = useState(0);
   const [error, setError] = useState('');
+
+  const otpRefs = useRef([]);
+  const welcomeTimerRef = useRef(null);
 
   useEffect(() => {
     if (initialError) {
@@ -43,12 +54,18 @@ export function CustomerLoginPage({ initialError = '', onClearError }) {
   useEffect(() => {
     return () => {
       clearCustomerRecaptcha();
+      if (welcomeTimerRef.current) clearTimeout(welcomeTimerRef.current);
     };
   }, []);
 
   const clearErrors = () => {
     setError('');
     onClearError?.();
+  };
+
+  const handleMobileChange = (e) => {
+    const cleaned = normalizeIndianPhoneDigits(e.target.value);
+    setMobile(cleaned.slice(0, 10));
   };
 
   const handleRequestOtp = async (e) => {
@@ -60,89 +77,129 @@ export function CustomerLoginPage({ initialError = '', onClearError }) {
       return;
     }
 
-    setSendingOtp(true);
+    const formatted = formatIndianPhoneDisplay(digits);
+    setDisplayPhone(formatted);
+    setOtpSent(true);
+    setOtpDeliveryState('sending');
+    setOtpDigits(['', '', '', '', '', '']);
+    setVerifiedPartyName('');
+    setConfirmationResult(null);
+
+    setTimeout(() => otpRefs.current[0]?.focus(), 60);
+
     try {
       const result = await sendCustomerOtp(digits, 'customer-recaptcha-container');
       setConfirmationResult(result.confirmationResult);
-      setDisplayPhone(result.displayPhone || formatIndianPhoneDisplay(digits));
-      setOtpSent(true);
-      setOtpCode('');
+      setDisplayPhone(result.displayPhone || formatted);
+      setOtpDeliveryState('sent');
       setResendCooldown(RESEND_COOLDOWN_SECONDS);
     } catch (err) {
+      setOtpDeliveryState('error');
       setError(err?.message || 'Unable to send verification code. Please try again.');
-    } finally {
-      setSendingOtp(false);
+    }
+  };
+
+  const submitOtpCode = async (cleanOtp) => {
+    if (verifyingOtp || verifiedPartyName) return;
+    if (!confirmationResult) {
+      setError('Still sending OTP to your phone. Please wait a moment and try again.');
+      return;
+    }
+    clearErrors();
+    setVerifyingOtp(true);
+    try {
+      const { user, commitSession } = await verifyCustomerOtpAndClaim(
+        confirmationResult,
+        cleanOtp,
+        { deferNotify: true }
+      );
+      const party = user?.customerName || user?.name || 'Valued Partner';
+      setVerifiedPartyName(party);
+      welcomeTimerRef.current = setTimeout(() => {
+        commitSession?.();
+      }, 1350);
+    } catch (err) {
+      setError(err?.message || 'Unable to verify OTP. Please try again.');
+      setVerifyingOtp(false);
     }
   };
 
   const handleVerifyOtp = async (e) => {
     e.preventDefault();
-    clearErrors();
-
-    const cleanOtp = String(otpCode || '').trim();
+    const cleanOtp = otpDigits.join('');
     if (!/^\d{6}$/.test(cleanOtp)) {
       setError('Enter the 6-digit OTP received via SMS.');
       return;
     }
+    await submitOtpCode(cleanOtp);
+  };
 
-    setVerifyingOtp(true);
-    try {
-      await verifyCustomerOtpAndClaim(confirmationResult, cleanOtp);
-    } catch (err) {
-      setError(err?.message || 'Unable to verify OTP. Please try again.');
-    } finally {
-      setVerifyingOtp(false);
+  const handleOtpBoxChange = (idx, rawVal) => {
+    if (verifyingOtp || verifiedPartyName) return;
+    const onlyDigits = String(rawVal || '').replace(/\D/g, '');
+    if (!onlyDigits) {
+      const next = [...otpDigits];
+      next[idx] = '';
+      setOtpDigits(next);
+      return;
+    }
+
+    // Handle paste of multiple digits
+    if (onlyDigits.length > 1) {
+      const chars = onlyDigits.slice(0, 6).split('');
+      const next = ['', '', '', '', '', ''];
+      chars.forEach((c, i) => {
+        next[i] = c;
+      });
+      setOtpDigits(next);
+      const focusIdx = Math.min(5, chars.length - 1);
+      otpRefs.current[focusIdx]?.focus();
+      if (chars.length === 6 && confirmationResult) {
+        submitOtpCode(next.join(''));
+      }
+      return;
+    }
+
+    const next = [...otpDigits];
+    next[idx] = onlyDigits[0];
+    setOtpDigits(next);
+    if (idx < 5) {
+      otpRefs.current[idx + 1]?.focus();
+    } else if (next.every((d) => d !== '') && confirmationResult) {
+      submitOtpCode(next.join(''));
+    }
+  };
+
+  const handleOtpKeyDown = (idx, e) => {
+    if (e.key === 'Backspace' && !otpDigits[idx] && idx > 0) {
+      otpRefs.current[idx - 1]?.focus();
     }
   };
 
   const handleChangeNumber = () => {
+    if (welcomeTimerRef.current) clearTimeout(welcomeTimerRef.current);
     clearErrors();
     clearCustomerRecaptcha();
     setOtpSent(false);
+    setOtpDeliveryState('idle');
     setConfirmationResult(null);
-    setOtpCode('');
+    setOtpDigits(['', '', '', '', '', '']);
+    setVerifiedPartyName('');
     setResendCooldown(0);
+    setVerifyingOtp(false);
   };
 
+  const isSending = otpDeliveryState === 'sending';
+  const isVerified = Boolean(verifiedPartyName);
+
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        background: 'var(--color-bg-page)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 20,
-      }}
-    >
-      <div
-        style={{
-          width: '100%',
-          maxWidth: 440,
-          background: 'var(--color-bg-surface)',
-          border: '1px solid var(--color-border)',
-          borderRadius: 24,
-          padding: 28,
-          boxShadow: 'var(--shadow-elevated)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 20,
-        }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+    <div className="cp-login-root">
+      <div className="cp-login-card">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <BrandLogo variant="horizontal" size="sm" />
-          <h1
-            style={{
-              margin: '8px 0 0',
-              fontSize: 22,
-              fontWeight: 800,
-              color: 'var(--color-ink-primary)',
-            }}
-          >
-            Customer Order Portal
-          </h1>
-          <p style={{ margin: 0, fontSize: 13.5, color: 'var(--color-ink-muted)' }}>
-            Track your live production progress using your registered mobile number.
+          <h1 className="cp-login-title">Customer Order Portal</h1>
+          <p className="cp-login-sub">
+            Track your live production progress using your registered Indian mobile number.
           </p>
         </div>
 
@@ -157,85 +214,142 @@ export function CustomerLoginPage({ initialError = '', onClearError }) {
 
         {!otpSent ? (
           <form onSubmit={handleRequestOtp} className="crm-stack" style={{ gap: 14 }}>
-            <Input
-              id="cp-mobile"
-              type="tel"
-              label="Registered Mobile Number"
-              icon={Phone}
-              placeholder="+91 98204 11290"
-              value={mobile}
-              onChange={(e) => setMobile(e.target.value)}
-              disabled={sendingOtp}
-              autoComplete="tel"
-            />
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              fullWidth
-              disabled={sendingOtp}
-            >
-              <span>{sendingOtp ? 'Sending OTP...' : 'Send OTP'}</span>
+            <div className="ui-field">
+              <label className="ui-field__label" htmlFor="cp-mobile">
+                Registered Mobile Number
+              </label>
+              <div className="cp-phone-group">
+                <span className="cp-phone-prefix" aria-hidden="true">
+                  <span>🇮🇳</span>
+                  <span>+91</span>
+                </span>
+                <input
+                  id="cp-mobile"
+                  type="tel"
+                  inputMode="numeric"
+                  className="cp-phone-input"
+                  placeholder="98204 11290"
+                  value={mobile}
+                  onChange={handleMobileChange}
+                  maxLength={10}
+                  autoComplete="tel-national"
+                />
+              </div>
+            </div>
+            <Button type="submit" variant="primary" size="lg" fullWidth>
+              <span>Send OTP</span>
               <ArrowRight size={16} />
             </Button>
           </form>
         ) : (
           <form onSubmit={handleVerifyOtp} className="crm-stack" style={{ gap: 14 }}>
-            <div className="ui-alert ui-alert--info">
-              <span>
-                Verification code sent to <strong>{displayPhone}</strong>. Enter the 6-digit SMS
-                OTP below.
-              </span>
-            </div>
-            <Input
-              id="cp-otp"
-              type="text"
-              inputMode="numeric"
-              maxLength={6}
-              label="6-Digit OTP"
-              icon={KeyRound}
-              placeholder="Enter 6-digit OTP"
-              value={otpCode}
-              onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              disabled={verifyingOtp || sendingOtp}
-              autoComplete="one-time-code"
-            />
-            <div style={{ display: 'flex', gap: 10 }}>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={handleChangeNumber}
-                disabled={verifyingOtp || sendingOtp}
+            {!isVerified && (
+              <div
+                className={`cp-status-pill ${
+                  isSending ? 'cp-status-pill--sending' : 'cp-status-pill--sent'
+                }`}
+                role="status"
               >
-                Change Number
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                fullWidth
-                disabled={verifyingOtp || sendingOtp}
-              >
-                <span>{verifyingOtp ? 'Verifying...' : 'Verify & View Orders'}</span>
-              </Button>
+                {isSending ? (
+                  <>
+                    <Loader2 size={16} className="animate-spin" style={{ flexShrink: 0 }} />
+                    <span>
+                      Sending OTP to <strong>{displayPhone}</strong>... You can type the code below
+                      as soon as it arrives.
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+                    <span>
+                      OTP sent successfully to <strong>{displayPhone}</strong>. Enter the 6-digit
+                      code below.
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+
+            <div className="ui-field">
+              <label className="ui-field__label">6-Digit Verification Code</label>
+              <div className="cp-otp-grid" role="group" aria-label="6-digit OTP">
+                {otpDigits.map((digit, idx) => (
+                  <input
+                    key={idx}
+                    ref={(el) => {
+                      otpRefs.current[idx] = el;
+                    }}
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+                    maxLength={6}
+                    aria-label={`OTP digit ${idx + 1}`}
+                    className={`cp-otp-box ${digit ? 'cp-otp-box--filled' : ''} ${
+                      isVerified ? 'cp-otp-box--verified' : ''
+                    }`}
+                    style={isVerified ? { animationDelay: `${idx * 55}ms` } : undefined}
+                    value={digit}
+                    onChange={(e) => handleOtpBoxChange(idx, e.target.value)}
+                    onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                    disabled={verifyingOtp || isVerified}
+                  />
+                ))}
+              </div>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => handleRequestOtp()}
-                disabled={resendCooldown > 0 || sendingOtp || verifyingOtp}
-              >
-                <RotateCcw size={13} />
-                <span>
-                  {resendCooldown > 0
-                    ? `Resend OTP in ${resendCooldown}s`
-                    : sendingOtp
-                    ? 'Resending...'
-                    : 'Resend OTP'}
-                </span>
-              </Button>
-            </div>
+
+            {isVerified ? (
+              <div className="cp-welcome-box" role="status">
+                <div className="cp-welcome-icon">
+                  <ShieldCheck size={28} />
+                </div>
+                <div style={{ fontSize: 18, fontWeight: 800, color: '#065f46' }}>
+                  Verified Successfully!
+                </div>
+                <div style={{ fontSize: 14, color: 'var(--color-ink-secondary)', fontWeight: 600 }}>
+                  Welcome, <span style={{ color: 'var(--color-blue-primary)' }}>{verifiedPartyName}</span>!
+                  Loading your live orders...
+                </div>
+              </div>
+            ) : (
+              <>
+                <div style={{ display: 'flex', gap: 10 }}>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={handleChangeNumber}
+                    disabled={verifyingOtp}
+                  >
+                    Change Number
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    fullWidth
+                    disabled={verifyingOtp || isSending || otpDigits.some((d) => !d)}
+                  >
+                    <span>{verifyingOtp ? 'Verifying...' : 'Verify & View Orders'}</span>
+                  </Button>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleRequestOtp()}
+                    disabled={resendCooldown > 0 || isSending || verifyingOtp}
+                  >
+                    <RotateCcw size={13} />
+                    <span>
+                      {resendCooldown > 0
+                        ? `Resend OTP in ${resendCooldown}s`
+                        : isSending
+                        ? 'Sending...'
+                        : 'Resend OTP'}
+                    </span>
+                  </Button>
+                </div>
+              </>
+            )}
           </form>
         )}
       </div>

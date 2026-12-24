@@ -179,7 +179,7 @@ export function CustomerPortalView({
         <section className="cp-orders-bar cp-rv" style={{ '--i': 1 }}>
           <div className="cp-orders-bar__top">
             <span className="cp-orders-bar__label">
-              {accountName} · {customerOrders.length}{' '}
+              Welcome, {accountName} · {customerOrders.length}{' '}
               {customerOrders.length === 1 ? 'Order' : 'Orders'}
             </span>
             {customerOrders.length > 1 && (

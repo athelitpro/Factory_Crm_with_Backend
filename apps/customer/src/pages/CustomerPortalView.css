@@ -694,28 +694,101 @@
   letter-spacing: 0.08em;
 }
 
-@media (max-width: 560px) {
+@media (max-width: 640px) {
+  .cp-wrap {
+    padding: clamp(14px, 4vw, 22px) clamp(12px, 3.6vw, 18px) 44px;
+  }
+  .cp-header {
+    gap: 10px;
+  }
+  .cp-header__actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .cp-pill {
+    font-size: clamp(11.5px, 3.1vw, 13px);
+    padding: 7px 11px;
+  }
+  .cp-hero {
+    margin-top: clamp(16px, 4vw, 24px);
+  }
+  .cp-hero h1 {
+    font-size: clamp(24px, 7.2vw, 34px);
+    line-height: 1.15;
+  }
+  .cp-hero__sub {
+    font-size: clamp(13.5px, 3.6vw, 15.5px);
+  }
+  .cp-order-specs {
+    gap: 8px;
+  }
+  .cp-spec-chip {
+    font-size: clamp(12px, 3.2vw, 13.5px);
+    padding: 7px 11px;
+  }
+  .cp-order-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 4px;
+  }
+  .cp-order-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .cp-order-tab {
+    flex: 0 0 auto;
+    min-width: clamp(185px, 60vw, 230px);
+  }
   .cp-panel {
-    padding: 24px 16px;
+    padding: clamp(18px, 4.5vw, 26px) clamp(12px, 3.5vw, 18px);
+    border-radius: 20px;
   }
   .cp-step {
-    grid-template-columns: 44px 1fr;
-    gap: 14px;
+    grid-template-columns: clamp(36px, 10vw, 44px) 1fr;
+    gap: clamp(10px, 3vw, 14px);
+    padding-bottom: clamp(18px, 4.5vw, 24px);
   }
   .cp-step:not(:last-child)::before {
-    left: 21px;
-    top: 44px;
+    left: calc(clamp(36px, 10vw, 44px) / 2 - 1px);
+    top: clamp(36px, 10vw, 44px);
   }
   .cp-node {
-    width: 44px;
-    height: 44px;
-    border-radius: 13px;
+    width: clamp(36px, 10vw, 44px);
+    height: clamp(36px, 10vw, 44px);
+    border-radius: 12px;
+  }
+  .cp-step h3 {
+    font-size: clamp(14.5px, 4vw, 17px);
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .cp-step__desc {
+    font-size: clamp(12.5px, 3.4vw, 14px);
+  }
+  .cp-live-card {
+    padding: clamp(14px, 3.8vw, 18px);
+    border-radius: 16px;
   }
   .cp-brand__mk {
-    height: 44px;
+    height: clamp(36px, 9.5vw, 44px);
+  }
+  .cp-brand__div {
+    height: clamp(24px, 7vw, 32px);
   }
   .cp-brand__wd {
-    height: 26px;
+    height: clamp(20px, 5.5vw, 26px);
+  }
+  .cp-foot {
+    padding: 16px;
+    border-radius: 18px;
+  }
+  .cp-foot b {
+    font-size: clamp(18px, 5vw, 22px);
+  }
+  .cp-btn {
+    width: 100%;
+    justify-content: center;
   }
 }
 
