@@ -323,7 +323,7 @@ export function NewOrderView({
     setUploadProgress(0);
 
     try {
-      const attemptCreate = async (targetOrdNo, targetBillNo, idemKey) => {
+      const attemptCreate = async (targetOrdNo, targetBillNo, idemKey, { autoAllocate = false } = {}) => {
         let uploadedMeta = null;
         if (pendingImageFile) {
           uploadedMeta = await uploadOrderImage(targetOrdNo, pendingImageFile, setUploadProgress);
@@ -331,8 +331,12 @@ export function NewOrderView({
 
         const payload = {
           idempotencyKey: idemKey,
-          orderNumber: targetOrdNo,
-          billNo: targetBillNo,
+          ...(autoAllocate && !uploadedMeta
+            ? {}
+            : {
+                orderNumber: targetOrdNo,
+                billNo: targetBillNo,
+              }),
           customerMode,
           ...(customerMode === 'existing'
             ? { customerId }
@@ -374,8 +378,10 @@ export function NewOrderView({
         await onCreateOrder(payload);
       };
 
+      const autoAllocate = !numbersDirtyRef.current;
+
       // If user did not manually override order/bill numbers, refresh right before upload & submit
-      if (!numbersDirtyRef.current) {
+      if (autoAllocate) {
         try {
           const fresh = await factoryApi.previewNextNumbers();
           if (fresh?.nextOrderNumber) {
@@ -387,7 +393,7 @@ export function NewOrderView({
             setBillNo(cleanBillNo);
           }
         } catch {
-          // Proceed with current numbers if preview fails
+          // Proceed; server will allocate atomically if no image is attached
         }
       }
 
@@ -395,27 +401,36 @@ export function NewOrderView({
         submitIdempotencyKeyRef.current = createIdempotencyKey('ord');
       }
 
-      try {
-        await attemptCreate(cleanOrdNo, cleanBillNo, submitIdempotencyKeyRef.current);
-      } catch (err) {
-        const isAlreadyExists = String(err?.code || '').includes('already-exists');
-        if (isAlreadyExists && !numbersDirtyRef.current) {
-          // Sub-second race: another operator just claimed that number; auto-advance and retry once
-          const fresh = await factoryApi.previewNextNumbers();
-          const retryOrd = fresh?.nextOrderNumber || cleanOrdNo;
-          const retryBill = fresh?.nextBillNumber || cleanBillNo;
-          setOrderNumber(retryOrd);
-          setBillNo(retryBill);
-          submitIdempotencyKeyRef.current = createIdempotencyKey('ord');
-          await attemptCreate(retryOrd, retryBill, submitIdempotencyKeyRef.current);
-        } else if (isAlreadyExists) {
-          throw new Error(
-            `Order number ${cleanOrdNo} or Bill ${cleanBillNo} was just assigned to another order. Please update the number and try again.`
-          );
-        } else {
+      let lastErr = null;
+      const maxAttempts = autoAllocate ? 3 : 1;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        try {
+          await attemptCreate(cleanOrdNo, cleanBillNo, submitIdempotencyKeyRef.current, {
+            autoAllocate,
+          });
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          const isAlreadyExists = String(err?.code || '').includes('already-exists');
+          if (isAlreadyExists && autoAllocate && attempt < maxAttempts - 1) {
+            const fresh = await factoryApi.previewNextNumbers();
+            cleanOrdNo = fresh?.nextOrderNumber || cleanOrdNo;
+            cleanBillNo = fresh?.nextBillNumber || cleanBillNo;
+            setOrderNumber(cleanOrdNo);
+            setBillNo(cleanBillNo);
+            submitIdempotencyKeyRef.current = createIdempotencyKey('ord');
+            continue;
+          }
+          if (isAlreadyExists) {
+            throw new Error(
+              `Order number ${cleanOrdNo} or Bill ${cleanBillNo} was just assigned to another order. Please update the number or clear it to auto-assign.`
+            );
+          }
           throw err;
         }
       }
+      if (lastErr) throw lastErr;
       submitIdempotencyKeyRef.current = null;
     } catch (err) {
       setError(extractFirebaseErrorMessage(err, 'Unable to create order.'));
