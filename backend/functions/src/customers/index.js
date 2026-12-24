@@ -23,7 +23,7 @@ import {
   requirePhone10,
 } from '../lib/validators.js';
 
-export const addCustomer = createCallable('addCustomer', async (request) => {
+export const addCustomer = createCallable('addCustomer', { maxInstances: 3 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(
@@ -127,7 +127,7 @@ export const addCustomer = createCallable('addCustomer', async (request) => {
   return result;
 });
 
-export const updateCustomer = createCallable('updateCustomer', async (request) => {
+export const updateCustomer = createCallable('updateCustomer', { maxInstances: 3 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['customerId', 'patch'], 'updateCustomer');
@@ -319,7 +319,7 @@ export const updateCustomer = createCallable('updateCustomer', async (request) =
   return { customerId };
 });
 
-export const unlinkCustomerLogin = createCallable('unlinkCustomerLogin', async (request) => {
+export const unlinkCustomerLogin = createCallable('unlinkCustomerLogin', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['customerId'], 'unlinkCustomerLogin');

@@ -7,6 +7,10 @@ service firebase.storage {
       return request.auth != null;
     }
 
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.role == 'admin';
+    }
+
     function isFactoryUser() {
       return isSignedIn()
         && (request.auth.token.role == 'admin' || request.auth.token.role == 'staff');
@@ -25,17 +29,23 @@ service firebase.storage {
     }
 
     // Order design reference images (PNG, JPEG, WebP; max 5 MB)
+    // Staff may read and upload new images (no overwrite); only Admin may overwrite or delete directly.
     match /orders/{orderId}/images/{imageId} {
       allow read: if isFactoryUser();
-      allow create, update: if isFactoryUser() && isValidImage();
-      allow delete: if isFactoryUser();
+      allow create: if (isAdmin() && isValidImage())
+        || (isFactoryUser() && resource == null && isValidImage());
+      allow update: if isAdmin() && isValidImage();
+      allow delete: if isAdmin();
     }
 
     // Order specification PDF documents (PDF only; max 10 MB)
+    // Staff may read and upload new PDFs (no overwrite); only Admin may overwrite or delete directly.
     match /orders/{orderId}/documents/{documentId} {
       allow read: if isFactoryUser();
-      allow create, update: if isFactoryUser() && isValidPdf();
-      allow delete: if isFactoryUser();
+      allow create: if (isAdmin() && isValidPdf())
+        || (isFactoryUser() && resource == null && isValidPdf());
+      allow update: if isAdmin() && isValidPdf();
+      allow delete: if isAdmin();
     }
 
     // Default deny for all other paths

@@ -137,6 +137,23 @@ export function subscribeFactoryAuth(onUser, onAuthError) {
   );
 }
 
+export function subscribeOwnStaffProfile(staffId, onProfile, onError) {
+  if (!db || !staffId) return () => {};
+  return onSnapshot(
+    doc(db, FIRESTORE_COLLECTIONS.STAFF, staffId),
+    (snap) => {
+      if (!snap.exists()) {
+        onProfile?.(null);
+        return;
+      }
+      onProfile?.({ id: snap.id, ...snap.data() });
+    },
+    (err) => {
+      onError?.(extractFirebaseErrorMessage(err, 'Failed to sync staff permissions.'));
+    }
+  );
+}
+
 export function subscribeFactoryWorkspace(role, handlers) {
   if (!db) return () => {};
 
@@ -530,11 +547,13 @@ export const factoryApi = {
   previewNextNumbers: () => callFunction('previewNextNumbers'),
   createOrder: (payload) => callFunction('createOrder', payload),
   updateOrder: (orderId, patch) => callFunction('updateOrder', { orderId, patch }),
-  moveOrderStage: (orderId, targetStageId, customerNote) =>
+  moveOrderStage: (orderId, targetStageId, customerNote, extra = {}) =>
     callFunction('moveOrderStage', {
       orderId,
       targetStageId,
       ...(customerNote !== undefined ? { customerNote } : {}),
+      ...(extra.targetStageStatus !== undefined ? { targetStageStatus: extra.targetStageStatus } : {}),
+      ...(extra.overrideReason !== undefined ? { overrideReason: extra.overrideReason } : {}),
     }),
   deleteOrder: (orderId) => callFunction('deleteOrder', { orderId }),
   markOrderDispatched: (orderId, pendingMedia) =>

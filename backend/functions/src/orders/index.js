@@ -4,7 +4,7 @@ import { getApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { requireRole, resolveStaffActor } from '../lib/auth.js';
+import { assertStaffPermission, requireRole, resolveStaffActor } from '../lib/auth.js';
 import { writeAuditAndActivity } from '../lib/audit.js';
 import {
   collectRemovedStoragePaths,
@@ -24,6 +24,7 @@ import {
   CUTTING_TABLE_STATUSES,
   MEDIA_LIMITS,
   PRODUCT_TYPES,
+  STAGE_STATUSES,
 } from '../lib/constants.js';
 import {
   computeOrderPriority,
@@ -225,18 +226,23 @@ function releaseCuttingTableInTx(tx, tableDoc) {
   });
 }
 
-export const previewNextNumbers = createCallable('previewNextNumbers', async (request) => {
-  requireRole(request, ['admin']);
+export const previewNextNumbers = createCallable(
+  'previewNextNumbers',
+  { maxInstances: 3 },
+  async (request) => {
+  const caller = requireRole(request, ['admin', 'staff']);
   const payload = request.data === undefined || request.data === null ? {} : request.data;
   assertPlainObject(payload, 'request');
   rejectUnknownKeys(payload, [], 'previewNextNumbers');
 
   const db = getFirestore();
+  const actor = await resolveStaffActor(db, db, caller);
+  assertStaffPermission(actor, 'orders.create');
   return peekNextOrderAndBillNumbers(db);
 });
 
 export const createOrder = createCallable('createOrder', async (request) => {
-  const caller = requireRole(request, ['admin']);
+  const caller = requireRole(request, ['admin', 'staff']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(
     data,
@@ -435,7 +441,7 @@ export const createOrder = createCallable('createOrder', async (request) => {
   let idempotentResult = null;
 
   await db.runTransaction(async (tx) => {
-    const [actor, idemRecord, stages] = await Promise.all([
+    const [actor, idemRecord, stages, settingsSnap] = await Promise.all([
       resolveStaffActor(tx, db, caller),
       readIdempotencyRecord(tx, db, {
         scope: 'createOrder',
@@ -443,10 +449,22 @@ export const createOrder = createCallable('createOrder', async (request) => {
         actorUid: caller.uid,
       }),
       loadOrderedStages(tx, db),
+      tx.get(db.collection('factorySettings').doc('default')),
     ]);
+    const workflowVersion =
+      settingsSnap.exists && Number.isInteger(settingsSnap.data()?.workflowVersion)
+        ? settingsSnap.data().workflowVersion
+        : 1;
     if (idemRecord?.exists && idemRecord.result) {
       idempotentResult = idemRecord.result;
       return;
+    }
+    assertStaffPermission(actor, 'orders.create');
+    if (customerMode === 'new' && !actor.isAdmin) {
+      throw new HttpsError(
+        'permission-denied',
+        'Only administrators may create new customer records during order creation.'
+      );
     }
     if (stages.length === 0) {
       throw new HttpsError(
@@ -589,6 +607,13 @@ export const createOrder = createCallable('createOrder', async (request) => {
       items: finalItems,
       totalQty,
       stageId: firstStage.id,
+      currentStageStatus: STAGE_STATUSES.PENDING,
+      workflowVersion,
+      workflowStagesSnapshot: stages.map((s, idx) => ({
+        id: s.id,
+        name: s.name,
+        orderIndex: Number.isInteger(s.orderIndex) ? s.orderIndex : idx,
+      })),
       stageHistory: [],
       priority,
       assignedStaffId: finalAssignedStaffId,
@@ -704,6 +729,8 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
     patch,
     [
       'stageId',
+      'currentStageStatus',
+      'overrideReason',
       'sizeGrid',
       'garmentItems',
       'items',
@@ -748,6 +775,7 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
 
   await db.runTransaction(async (tx) => {
     const actor = await resolveStaffActor(tx, db, caller);
+    assertStaffPermission(actor, 'orders.edit');
     const orderRef = db.collection('orders').doc(orderId);
     const [orderSnap, stages] = await Promise.all([
       tx.get(orderRef),
@@ -775,10 +803,10 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
         maxLength: 80,
       });
       if (nextAssignedStaffId && nextAssignedStaffId !== (existing.assignedStaffId || '')) {
-        if (caller.role === 'staff') {
+        if (!actor.isAdmin && !actor.permissions.includes('production.override')) {
           throw new HttpsError(
             'permission-denied',
-            'Only admins can change assigned staff on an order.'
+            'Only admins or staff with production.override permission can change assigned staff.'
           );
         }
         const staffSnap = await tx.get(db.collection('staff').doc(nextAssignedStaffId));
@@ -789,7 +817,7 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
     }
 
     // Enforce staff write restrictions for other admin-only booking fields
-    if (caller.role === 'staff') {
+    if (!actor.isAdmin && !actor.permissions.includes('production.override')) {
       for (const restrictedKey of STAFF_FORBIDDEN_PATCH_KEYS) {
         if (restrictedKey === 'assignedStaffId') continue;
         if (patch[restrictedKey] === undefined) continue;
@@ -952,7 +980,16 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
       );
     }
 
-    // Stage transition logic
+    // Stage transition logic (uses order's assigned workflow snapshot if present)
+    const orderStages =
+      Array.isArray(existing.workflowStagesSnapshot) && existing.workflowStagesSnapshot.length > 0
+        ? existing.workflowStagesSnapshot
+        : stages;
+    const overrideReason =
+      patch.overrideReason !== undefined
+        ? optionalString(patch.overrideReason, 'patch.overrideReason', { defaultValue: '', maxLength: 500 })
+        : '';
+
     let stageChanged = false;
     let prevStage = null;
     let nextStage = null;
@@ -960,17 +997,38 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
       const targetStageId = requireNonEmptyString(patch.stageId, 'patch.stageId', {
         maxLength: 80,
       });
-      nextStage = stages.find((s) => s.id === targetStageId);
+      nextStage = orderStages.find((s) => s.id === targetStageId);
       if (!nextStage) {
         throw new HttpsError('not-found', `Workflow stage ${targetStageId} not found.`);
       }
       if (targetStageId !== existing.stageId) {
         stageChanged = true;
-        prevStage = stages.find((s) => s.id === existing.stageId) || {
+        prevStage = orderStages.find((s) => s.id === existing.stageId) || {
           id: existing.stageId,
           name: existing.stageId,
+          orderIndex: 0,
         };
+        if (nextStage.orderIndex < prevStage.orderIndex) {
+          assertStaffPermission(actor, 'production.reverse');
+        } else if (nextStage.orderIndex > prevStage.orderIndex + 1) {
+          if (!actor.isAdmin && !actor.permissions.includes('production.override')) {
+            throw new HttpsError(
+              'failed-precondition',
+              `Cannot skip stages from "${prevStage.name}" to "${nextStage.name}" without production.override permission.`
+            );
+          }
+        } else {
+          assertStaffPermission(actor, 'production.advance');
+        }
         updates.stageId = nextStage.id;
+        updates.currentStageStatus =
+          patch.currentStageStatus !== undefined
+            ? requireEnum(
+                patch.currentStageStatus,
+                Object.values(STAGE_STATUSES),
+                'patch.currentStageStatus'
+              )
+            : STAGE_STATUSES.PENDING;
         updates.stageHistory = appendStageCompletion(existing.stageHistory, prevStage, now);
 
         const enteringCutting = isCuttingStage(nextStage);
@@ -990,6 +1048,13 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
           updates.cuttingStartedAt = null;
         }
       }
+    }
+    if (!stageChanged && patch.currentStageStatus !== undefined) {
+      updates.currentStageStatus = requireEnum(
+        patch.currentStageStatus,
+        Object.values(STAGE_STATUSES),
+        'patch.currentStageStatus'
+      );
     }
 
     const updatedOrder = { ...existing, ...updates };
@@ -1080,12 +1145,24 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
 export const moveOrderStage = createCallable('moveOrderStage', async (request) => {
   const caller = requireRole(request, ['admin', 'staff']);
   const data = assertPlainObject(request.data, 'request');
-  rejectUnknownKeys(data, ['orderId', 'targetStageId', 'customerNote'], 'moveOrderStage');
+  rejectUnknownKeys(
+    data,
+    ['orderId', 'targetStageId', 'targetStageStatus', 'customerNote', 'overrideReason'],
+    'moveOrderStage'
+  );
 
   const orderId = requireNonEmptyString(data.orderId, 'orderId', { maxLength: 64 });
   const targetStageId = requireNonEmptyString(data.targetStageId, 'targetStageId', {
     maxLength: 80,
   });
+  const targetStageStatus =
+    data.targetStageStatus !== undefined
+      ? requireEnum(data.targetStageStatus, Object.values(STAGE_STATUSES), 'targetStageStatus')
+      : STAGE_STATUSES.PENDING;
+  const overrideReason =
+    data.overrideReason !== undefined
+      ? optionalString(data.overrideReason, 'overrideReason', { defaultValue: '', maxLength: 500 })
+      : '';
   const hasExplicitNote = data.customerNote !== undefined;
   const explicitNote = hasExplicitNote
     ? optionalString(data.customerNote, 'customerNote', { defaultValue: '', maxLength: 2000 })
@@ -1106,8 +1183,12 @@ export const moveOrderStage = createCallable('moveOrderStage', async (request) =
       throw new HttpsError('not-found', `Order ${orderId} not found.`);
     }
     const existing = orderSnap.data();
+    const orderStages =
+      Array.isArray(existing.workflowStagesSnapshot) && existing.workflowStagesSnapshot.length > 0
+        ? existing.workflowStagesSnapshot
+        : stages;
 
-    const targetStage = stages.find((s) => s.id === targetStageId);
+    const targetStage = orderStages.find((s) => s.id === targetStageId);
     if (!targetStage) {
       throw new HttpsError('not-found', `Workflow stage ${targetStageId} not found.`);
     }
@@ -1120,28 +1201,79 @@ export const moveOrderStage = createCallable('moveOrderStage', async (request) =
     );
 
     if (existing.stageId === targetStageId) {
-      // Idempotent note update if requested, without appending duplicate history
-      if (hasExplicitNote && explicitNote !== existing.customerNote) {
-        const updatedOrder = { ...existing, customerNote: explicitNote, updatedAt: now };
-        tx.update(orderRef, { customerNote: explicitNote, updatedAt: now });
+      const prevStatus = existing.currentStageStatus || STAGE_STATUSES.PENDING;
+      const statusChanged =
+        data.targetStageStatus !== undefined && targetStageStatus !== prevStatus;
+      const noteChanged = hasExplicitNote && explicitNote !== existing.customerNote;
+
+      if (statusChanged) {
+        assertStaffPermission(actor, 'production.advance');
+      }
+
+      if (statusChanged || noteChanged) {
+        const patch = {
+          ...(statusChanged ? { currentStageStatus: targetStageStatus } : {}),
+          ...(noteChanged ? { customerNote: explicitNote } : {}),
+          updatedAt: now,
+        };
+        const updatedOrder = { ...existing, ...patch };
+        tx.update(orderRef, patch);
         tx.set(
           db.collection('customerOrders').doc(orderId),
           buildCustomerOrderProjection(updatedOrder, 'active', null)
         );
+        if (statusChanged) {
+          writeAuditAndActivity(tx, db, {
+            actor,
+            timestamp: now,
+            audit: {
+              category: 'Production',
+              actionType: 'stage_status_updated',
+              actionLabel: 'Stage status updated',
+              crmSection: 'Production Board',
+              partyName: existing.customerName,
+              orderNumber: existing.id,
+              previousValue: `${targetStage.name} (${prevStatus})`,
+              newValue: `${targetStage.name} (${targetStageStatus})`,
+              description: `Updated ${existing.customerName} (${existing.id}) ${targetStage.name} status from ${prevStatus} to ${targetStageStatus} (workflow v${existing.workflowVersion || 1}).`,
+            },
+            activity: {
+              type: 'stage_status_updated',
+              message: `${orderId} · ${targetStage.name} marked ${targetStageStatus}`,
+              entityId: orderId,
+            },
+          });
+        }
       }
       return;
     }
 
-    const prevStage = stages.find((s) => s.id === existing.stageId) || {
+    const prevStage = orderStages.find((s) => s.id === existing.stageId) || {
       id: existing.stageId,
       name: existing.stageId,
+      orderIndex: 0,
     };
+    const prevStatus = existing.currentStageStatus || STAGE_STATUSES.PENDING;
+
+    if (targetStage.orderIndex < prevStage.orderIndex) {
+      assertStaffPermission(actor, 'production.reverse');
+    } else if (targetStage.orderIndex > prevStage.orderIndex + 1) {
+      if (!actor.isAdmin && !actor.permissions.includes('production.override')) {
+        throw new HttpsError(
+          'failed-precondition',
+          `Cannot skip stages from "${prevStage.name}" to "${targetStage.name}" without production.override permission.`
+        );
+      }
+    } else {
+      assertStaffPermission(actor, 'production.advance');
+    }
 
     const enteringCutting = isCuttingStage(targetStage);
     const leavingCutting = isCuttingStage(prevStage);
 
     const updates = {
       stageId: targetStage.id,
+      currentStageStatus: targetStageStatus,
       stageHistory: appendStageCompletion(existing.stageHistory, prevStage, now),
       customerNote: hasExplicitNote
         ? explicitNote
@@ -1170,6 +1302,8 @@ export const moveOrderStage = createCallable('moveOrderStage', async (request) =
       buildCustomerOrderProjection(updatedOrder, 'active', null)
     );
 
+    const workflowVer = existing.workflowVersion || 1;
+    const overrideNote = overrideReason ? ` Reason: ${overrideReason}` : '';
     writeAuditAndActivity(tx, db, {
       actor,
       timestamp: now,
@@ -1180,9 +1314,9 @@ export const moveOrderStage = createCallable('moveOrderStage', async (request) =
         crmSection: 'Production Board',
         partyName: existing.customerName,
         orderNumber: existing.id,
-        previousValue: prevStage.name,
-        newValue: targetStage.name,
-        description: `Moved ${existing.customerName} (${existing.id}) from ${prevStage.name} to ${targetStage.name}.`,
+        previousValue: `${prevStage.name} (${prevStatus})`,
+        newValue: `${targetStage.name} (${targetStageStatus})`,
+        description: `Moved ${existing.customerName} (${existing.id}) from ${prevStage.name} (${prevStatus}) to ${targetStage.name} (${targetStageStatus}) [workflow v${workflowVer}].${overrideNote}`,
       },
       activity: {
         type: 'stage_moved',
@@ -1195,7 +1329,10 @@ export const moveOrderStage = createCallable('moveOrderStage', async (request) =
   return { orderId, stageId: targetStageId };
 });
 
-export const deleteOrder = createCallable('deleteOrder', async (request) => {
+export const deleteOrder = createCallable(
+  'deleteOrder',
+  { maxInstances: 2 },
+  async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['orderId'], 'deleteOrder');
@@ -1270,7 +1407,10 @@ export const deleteOrder = createCallable('deleteOrder', async (request) => {
   return { deletedOrderId: orderId };
 });
 
-export const markOrderDispatched = createCallable('markOrderDispatched', async (request) => {
+export const markOrderDispatched = createCallable(
+  'markOrderDispatched',
+  { maxInstances: 3 },
+  async (request) => {
   const caller = requireRole(request, ['admin', 'staff']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['orderId', 'pendingMedia'], 'markOrderDispatched');
@@ -1303,6 +1443,7 @@ export const markOrderDispatched = createCallable('markOrderDispatched', async (
 
   await db.runTransaction(async (tx) => {
     const actor = await resolveStaffActor(tx, db, caller);
+    assertStaffPermission(actor, 'dispatch.complete');
     const orderRef = db.collection('orders').doc(orderId);
     const [orderSnap, stages] = await Promise.all([
       tx.get(orderRef),
@@ -1315,11 +1456,16 @@ export const markOrderDispatched = createCallable('markOrderDispatched', async (
     const order = orderSnap.data();
     previousOrderSnapshot = order;
 
-    if (stages.length === 0) {
+    const orderStages =
+      Array.isArray(order.workflowStagesSnapshot) && order.workflowStagesSnapshot.length > 0
+        ? order.workflowStagesSnapshot
+        : stages;
+
+    if (orderStages.length === 0) {
       throw new HttpsError('failed-precondition', 'Workflow stages are not configured.');
     }
 
-    const finalStage = stages[stages.length - 1];
+    const finalStage = orderStages[orderStages.length - 1];
     if (order.stageId !== finalStage.id) {
       throw new HttpsError(
         'failed-precondition',
@@ -1500,7 +1646,7 @@ export const markOrderDispatched = createCallable('markOrderDispatched', async (
 
 export const rebuildCustomerProjections = createCallable(
   'rebuildCustomerProjections',
-  { timeoutSeconds: 60 },
+  { maxInstances: 2, timeoutSeconds: 60 },
   async (request) => {
   const caller = requireRole(request, ['admin']);
   const payload = request.data === undefined || request.data === null ? {} : request.data;

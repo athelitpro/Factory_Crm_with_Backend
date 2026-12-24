@@ -19,7 +19,7 @@ import {
   requireNonEmptyString,
 } from '../lib/validators.js';
 
-export const addCuttingTable = createCallable('addCuttingTable', async (request) => {
+export const addCuttingTable = createCallable('addCuttingTable', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['name', 'idempotencyKey'], 'addCuttingTable');
@@ -109,7 +109,7 @@ export const addCuttingTable = createCallable('addCuttingTable', async (request)
   return { tableId, tableNumber };
 });
 
-export const renameCuttingTable = createCallable('renameCuttingTable', async (request) => {
+export const renameCuttingTable = createCallable('renameCuttingTable', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['tableId', 'name'], 'renameCuttingTable');
@@ -164,7 +164,7 @@ export const renameCuttingTable = createCallable('renameCuttingTable', async (re
   return { tableId, name };
 });
 
-export const toggleCuttingTableActive = createCallable('toggleCuttingTableActive', async (request) => {
+export const toggleCuttingTableActive = createCallable('toggleCuttingTableActive', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['tableId', 'isActive'], 'toggleCuttingTableActive');
@@ -225,7 +225,7 @@ export const toggleCuttingTableActive = createCallable('toggleCuttingTableActive
   return { tableId, isActive: finalActive };
 });
 
-export const setCuttingTableStatus = createCallable('setCuttingTableStatus', async (request) => {
+export const setCuttingTableStatus = createCallable('setCuttingTableStatus', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['tableId', 'status'], 'setCuttingTableStatus');

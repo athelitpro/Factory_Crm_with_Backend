@@ -26,6 +26,7 @@ const ALLOWED_PROJECTION_KEYS = new Set([
   'createdAt',
   'updatedAt',
   'stageId',
+  'currentStageStatus',
   'stageHistory',
   'totalQty',
   'items',
@@ -110,7 +111,7 @@ describe('Orders Lifecycle, Counters, Attachments & Projections', () => {
       billNo: 'AP-1082',
       customerId: 'cust-1',
       customerName: 'Apex Athletics FC',
-      stageId: 'stg-order-placed',
+      stageId: 'stg-order-paper',
       totalQty: 10,
     });
 
@@ -139,7 +140,9 @@ describe('Orders Lifecycle, Counters, Attachments & Projections', () => {
     assert.ok(orderSnap.exists);
     assert.equal(orderSnap.data().totalQty, 30);
     assert.equal(orderSnap.data().priority, 'Normal');
-    assert.equal(orderSnap.data().stageId, 'stg-order-placed');
+    assert.equal(orderSnap.data().stageId, 'stg-order-paper');
+    assert.equal(orderSnap.data().currentStageStatus, 'pending');
+    assert.deepEqual(orderSnap.data().stageHistory, []);
 
     const projSnap = await adminDb.collection('customerOrders').doc('ORD-2403').get();
     assert.ok(projSnap.exists);
@@ -286,7 +289,7 @@ describe('Orders Lifecycle, Counters, Attachments & Projections', () => {
               label: 'Missing',
               mimeType: 'image/png',
               storagePath: `orders/${orderId}/images/missing.png`,
-              url: 'https://example.com/missing.png',
+              url: `http://127.0.0.1:9199/v0/b/demo-athelitpro.appspot.com/o/${encodeURIComponent(`orders/${orderId}/images/missing.png`)}?alt=media`,
             },
           ],
         },
@@ -397,7 +400,7 @@ describe('Orders Lifecycle, Counters, Attachments & Projections', () => {
     });
     const orderId = created.orderId;
 
-    // Cannot dispatch while in stg-order-placed
+    // Cannot dispatch while in stg-order-paper
     await assertHttpsError(callFn('markOrderDispatched', { orderId }), 'failed-precondition');
 
     // Staff moves order into Cutting -> cuttingQueue initialized
@@ -405,22 +408,45 @@ describe('Orders Lifecycle, Counters, Attachments & Projections', () => {
     await callFn('moveOrderStage', { orderId, targetStageId: 'stg-cutting' });
     let ord = (await adminDb.collection('orders').doc(orderId).get()).data();
     assert.equal(ord.stageId, 'stg-cutting');
+    assert.equal(ord.currentStageStatus, 'pending');
     assert.equal(ord.cuttingStatus, 'Pending');
     assert.equal(ord.customerNote, 'Order moved to Cutting stage.');
     assert.equal(ord.stageHistory.length, 1);
 
-    // Assign cutting table, then move out of Cutting via moveOrderStage -> releases table!
+    // Staff cannot skip stages directly to Despatch without production.override
     await callFn('assignCuttingTable', { orderId, tableId: 'tbl-01' });
-    await callFn('moveOrderStage', { orderId, targetStageId: 'stg-dispatch' });
+    await assertHttpsError(
+      callFn('moveOrderStage', { orderId, targetStageId: 'stg-despatch' }),
+      'failed-precondition'
+    );
+
+    // Admin (with override) moves out of Cutting via moveOrderStage -> releases table!
+    await signInAsAdmin();
+    await callFn('moveOrderStage', {
+      orderId,
+      targetStageId: 'stg-ready-for-despatch',
+      overrideReason: 'Fast-forward to Ready For Despatch',
+    });
+    // Ready For Despatch does NOT allow markOrderDispatched
+    await assertHttpsError(callFn('markOrderDispatched', { orderId }), 'failed-precondition');
+
+    await callFn('moveOrderStage', { orderId, targetStageId: 'stg-despatch' });
 
     ord = (await adminDb.collection('orders').doc(orderId).get()).data();
-    assert.equal(ord.stageId, 'stg-dispatch');
+    assert.equal(ord.stageId, 'stg-despatch');
     assert.equal(ord.cuttingTableId, null);
     const tbl1 = (await adminDb.collection('cuttingTables').doc('tbl-01').get()).data();
     assert.equal(tbl1.status, 'Available');
     assert.equal(tbl1.assignedOrderId, null);
 
-    // Dispatch from final stage
+    // Partial dispatch payload rejected
+    await assertHttpsError(
+      callFn('markOrderDispatched', { orderId, partialQty: 5 }),
+      'invalid-argument'
+    );
+
+    // Dispatch from final Despatch stage
+    await signInAsStaff();
     const auditBefore = await countAuditLogs();
     const dispatchRes = await callFn('markOrderDispatched', { orderId });
     assert.equal(dispatchRes.orderId, orderId);
@@ -471,5 +497,98 @@ describe('Orders Lifecycle, Counters, Attachments & Projections', () => {
     assert.equal(second.billNo, first.billNo);
     const allOrders = await adminDb.collection('orders').get();
     assert.equal(allOrders.size, 1);
+  });
+
+  it('allocates ORD-1/AP-1 and ORD-2/AP-2 atomically under concurrent createOrder calls when counters start at 0', async () => {
+    await signInAsAdmin();
+    await adminDb.collection('factorySettings').doc('counters').set({
+      lastOrderNumber: 0,
+      lastBillNumber: 0,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const preview = await callFn('previewNextNumbers');
+    assert.equal(preview.nextOrderNumber, 'ORD-1');
+    assert.equal(preview.nextBillNumber, 'AP-1');
+
+    const [resA, resB] = await Promise.all([
+      callFn('createOrder', {
+        customerMode: 'existing',
+        customerId: 'cust-1',
+        productTypes: ['T-shirt'],
+        dueDate: futureIstDate(5),
+        sizeGrid: { half: { 40: 10 }, full: {} },
+      }),
+      callFn('createOrder', {
+        customerMode: 'existing',
+        customerId: 'cust-1',
+        productTypes: ['Tracks'],
+        dueDate: futureIstDate(6),
+        sizeGrid: { half: {}, full: { 38: 12 } },
+      }),
+    ]);
+
+    const orderIds = [resA.orderId, resB.orderId].sort();
+    const billNos = [resA.billNo, resB.billNo].sort();
+    assert.deepEqual(orderIds, ['ORD-1', 'ORD-2']);
+    assert.deepEqual(billNos, ['AP-1', 'AP-2']);
+
+    const countersSnap = (await adminDb.collection('factorySettings').doc('counters').get()).data();
+    assert.equal(countersSnap.lastOrderNumber, 2);
+    assert.equal(countersSnap.lastBillNumber, 2);
+  });
+
+  it('verifies 13-stage client workflow labels, stage statuses, and workflow versioning across pipeline edits', async () => {
+    const stagesSnap = await adminDb.collection('workflowStages').orderBy('orderIndex', 'asc').get();
+    const stageNames = stagesSnap.docs.map((d) => d.data().name);
+    assert.deepEqual(stageNames, [
+      'Order Paper',
+      'Cutting',
+      'Designing',
+      'Export',
+      'Printing',
+      'Fuzing',
+      'Shorting',
+      'On Machine',
+      'Finishing',
+      'Iron',
+      'Packaging',
+      'Ready For Despatch',
+      'Despatch',
+    ]);
+
+    await signInAsAdmin();
+    const ord = await callFn('createOrder', {
+      customerMode: 'existing',
+      customerId: 'cust-1',
+      productTypes: ['T-shirt'],
+      dueDate: futureIstDate(7),
+      sizeGrid: { half: { 40: 10 }, full: {} },
+    });
+    const initialOrd = (await adminDb.collection('orders').doc(ord.orderId).get()).data();
+    assert.equal(initialOrd.stageId, 'stg-order-paper');
+    assert.equal(initialOrd.currentStageStatus, 'pending');
+    assert.equal(initialOrd.workflowVersion, 1);
+    assert.equal(initialOrd.workflowStagesSnapshot.length, 13);
+
+    // Update status on Order Paper: pending -> in_progress
+    await callFn('moveOrderStage', {
+      orderId: ord.orderId,
+      targetStageId: 'stg-order-paper',
+      targetStageStatus: 'in_progress',
+    });
+    assert.equal(
+      (await adminDb.collection('orders').doc(ord.orderId).get()).data().currentStageStatus,
+      'in_progress'
+    );
+
+    // Admin adds a custom stage to default pipeline -> bumps workflowVersion to 2, existing order keeps v1 snapshot!
+    await callFn('addWorkflowStage', { name: 'Special QC' });
+    const settingsDoc = (await adminDb.collection('factorySettings').doc('default').get()).data();
+    assert.equal(settingsDoc.workflowVersion, 2);
+
+    const existingAfterEdit = (await adminDb.collection('orders').doc(ord.orderId).get()).data();
+    assert.equal(existingAfterEdit.workflowVersion, 1);
+    assert.equal(existingAfterEdit.workflowStagesSnapshot.length, 13);
   });
 });

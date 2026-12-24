@@ -72,8 +72,8 @@ describe('Cutting Queue, Table Concurrency & Workflow Stages', () => {
       name: 'Quality Pre-Check',
       description: 'Post-cutting verification',
     });
-    // Move custom stage up right after Cutting (from index 9 down to index 2)
-    for (let i = 0; i < 7; i += 1) {
+    // Move custom stage up right after Cutting (from index 13 down to index 2)
+    for (let i = 0; i < 11; i += 1) {
       await callFn('moveWorkflowStageOrder', { stageId: customStage.stageId, direction: 'up' });
     }
 
@@ -179,13 +179,13 @@ describe('Cutting Queue, Table Concurrency & Workflow Stages', () => {
 
     await callFn('moveOrderStage', { orderId: ord.orderId, targetStageId: 'stg-printing' });
     const delRes = await callFn('deleteWorkflowStage', { stageId: 'stg-printing' });
-    assert.equal(delRes.fallbackStageId, 'stg-cutting');
+    assert.equal(delRes.fallbackStageId, 'stg-export');
     assert.equal(delRes.migratedOrdersCount, 1);
 
     const updatedOrder = (await adminDb.collection('orders').doc(ord.orderId).get()).data();
     const updatedProj = (await adminDb.collection('customerOrders').doc(ord.orderId).get()).data();
-    assert.equal(updatedOrder.stageId, 'stg-cutting');
-    assert.equal(updatedProj.stageId, 'stg-cutting');
+    assert.equal(updatedOrder.stageId, 'stg-export');
+    assert.equal(updatedProj.stageId, 'stg-export');
 
     // Delete down to 2 stages and verify deleting another throws failed-precondition
     const stageSnap = await adminDb.collection('workflowStages').orderBy('orderIndex', 'asc').get();
@@ -200,10 +200,10 @@ describe('Cutting Queue, Table Concurrency & Workflow Stages', () => {
       'failed-precondition'
     );
 
-    // Reset restores 9 canonical stages
+    // Reset restores 13 canonical stages
     const resetRes = await callFn('resetWorkflowStages', {});
-    assert.equal(resetRes.stagesCount, 9);
-    assert.equal((await adminDb.collection('workflowStages').get()).size, 9);
+    assert.equal(resetRes.stagesCount, 13);
+    assert.equal((await adminDb.collection('workflowStages').get()).size, 13);
   });
 
   it('deleteWorkflowStage releases occupied cuttingTables when removing the Cutting stage', async () => {
@@ -227,5 +227,30 @@ describe('Cutting Queue, Table Concurrency & Workflow Stages', () => {
     assert.equal(updatedOrder.cuttingTableId, null);
     assert.equal(updatedTable.status, 'Available');
     assert.equal(updatedTable.assignedOrderId, null);
+  });
+
+  it('prevents assigning one order to multiple tables and rejects Maintenance tables', async () => {
+    await signInAsAdmin();
+    const ord = await callFn('createOrder', {
+      customerMode: 'existing',
+      customerId: 'cust-1',
+      productTypes: ['Shorts'],
+      dueDate: futureDate(6),
+      sizeGrid: { half: { 38: 10 }, full: {} },
+    });
+
+    await callFn('moveOrderStage', { orderId: ord.orderId, targetStageId: 'stg-cutting' });
+    await callFn('setCuttingTableStatus', { tableId: 'tbl-02', status: 'Maintenance' });
+
+    await assertHttpsError(
+      callFn('assignCuttingTable', { orderId: ord.orderId, tableId: 'tbl-02' }),
+      'failed-precondition'
+    );
+
+    await callFn('assignCuttingTable', { orderId: ord.orderId, tableId: 'tbl-01' });
+    await assertHttpsError(
+      callFn('assignCuttingTable', { orderId: ord.orderId, tableId: 'tbl-03' }),
+      'failed-precondition'
+    );
   });
 });

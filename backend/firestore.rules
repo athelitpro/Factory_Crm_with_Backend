@@ -99,7 +99,7 @@ service cloud.firestore {
     }
 
     match /staff/{staffId} {
-      allow read: if isAdmin();
+      allow read: if isAdmin() || (isStaff() && request.auth.token.staffId == staffId);
       allow write: if false;
     }
 

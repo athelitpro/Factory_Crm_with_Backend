@@ -1,4 +1,10 @@
 import { HttpsError } from 'firebase-functions/v2/https';
+import {
+  DEFAULT_STAFF_MODULES,
+  DEFAULT_STAFF_PERMISSIONS,
+  STAFF_MODULE_IDS,
+  STAFF_PERMISSION_IDS,
+} from './constants.js';
 
 /**
  * Ensures the caller is authenticated via Firebase Auth.
@@ -64,18 +70,49 @@ export async function resolveStaffActor(txOrDb, db, caller) {
       );
     }
 
+    const isAdmin = caller.role === 'admin';
     return {
       staffId: staffSnap.id,
+      isAdmin,
       name: data.name || caller.name || caller.email || 'Factory User',
-      roleTitle: data.role || (caller.role === 'admin' ? 'Factory Operations Admin' : 'Factory Staff'),
+      roleTitle: data.role || (isAdmin ? 'Factory Operations Admin' : 'Factory Staff'),
       authRole: caller.role,
+      modules: isAdmin
+        ? [...STAFF_MODULE_IDS]
+        : Array.isArray(data.modules)
+        ? data.modules
+        : [...DEFAULT_STAFF_MODULES],
+      permissions: isAdmin
+        ? [...STAFF_PERMISSION_IDS]
+        : Array.isArray(data.permissions)
+        ? data.permissions
+        : [...DEFAULT_STAFF_PERMISSIONS],
     };
   }
 
+  const isAdmin = caller.role === 'admin';
   return {
     staffId: caller.uid,
-    name: caller.name || caller.email || (caller.role === 'admin' ? 'Factory Admin' : 'Factory Staff'),
-    roleTitle: caller.role === 'admin' ? 'Factory Operations Admin' : 'Factory Staff',
+    isAdmin,
+    name: caller.name || caller.email || (isAdmin ? 'Factory Admin' : 'Factory Staff'),
+    roleTitle: isAdmin ? 'Factory Operations Admin' : 'Factory Staff',
     authRole: caller.role,
+    modules: isAdmin ? [...STAFF_MODULE_IDS] : [...DEFAULT_STAFF_MODULES],
+    permissions: isAdmin ? [...STAFF_PERMISSION_IDS] : [...DEFAULT_STAFF_PERMISSIONS],
   };
+}
+
+/**
+ * Enforces a granular action permission on a resolved staff/admin actor.
+ * Admins always pass; staff must have the permission in their `staff/{id}.permissions`.
+ */
+export function assertStaffPermission(actor, permission) {
+  if (actor?.isAdmin || actor?.authRole === 'admin') return;
+  const perms = Array.isArray(actor?.permissions) ? actor.permissions : [];
+  if (!perms.includes(permission)) {
+    throw new HttpsError(
+      'permission-denied',
+      `You do not have the "${permission}" permission required for this operation.`
+    );
+  }
 }

@@ -1,10 +1,10 @@
 import '../lib/init.js';
 import { getFirestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { requireRole, resolveStaffActor } from '../lib/auth.js';
+import { assertStaffPermission, requireRole, resolveStaffActor } from '../lib/auth.js';
 import { writeAuditAndActivity } from '../lib/audit.js';
 import { createCallable } from '../lib/callable.js';
-import { CUTTING_PROGRESS_STATUSES, CUTTING_TABLE_STATUSES } from '../lib/constants.js';
+import { CUTTING_PROGRESS_STATUSES, CUTTING_TABLE_STATUSES, STAGE_STATUSES } from '../lib/constants.js';
 import { buildCustomerOrderProjection } from '../lib/projection.js';
 import { appendStageCompletion, isCuttingStage, loadOrderedStages } from '../lib/stages.js';
 import {
@@ -26,6 +26,7 @@ export const assignCuttingTable = createCallable('assignCuttingTable', async (re
 
   await db.runTransaction(async (tx) => {
     const actor = await resolveStaffActor(tx, db, caller);
+    assertStaffPermission(actor, 'cutting.assign');
     const orderRef = db.collection('orders').doc(orderId);
     const tableRef = db.collection('cuttingTables').doc(tableId);
 
@@ -123,6 +124,7 @@ export const reassignCuttingTable = createCallable('reassignCuttingTable', async
 
   await db.runTransaction(async (tx) => {
     const actor = await resolveStaffActor(tx, db, caller);
+    assertStaffPermission(actor, 'cutting.assign');
     const orderRef = db.collection('orders').doc(orderId);
     const newTableRef = db.collection('cuttingTables').doc(newTableId);
 
@@ -240,6 +242,7 @@ export const startCutting = createCallable('startCutting', async (request) => {
 
   await db.runTransaction(async (tx) => {
     const actor = await resolveStaffActor(tx, db, caller);
+    assertStaffPermission(actor, 'cutting.start');
     const orderRef = db.collection('orders').doc(orderId);
     const orderSnap = await tx.get(orderRef);
     if (!orderSnap.exists) {
@@ -320,6 +323,7 @@ export const pauseCutting = createCallable('pauseCutting', async (request) => {
 
   await db.runTransaction(async (tx) => {
     const actor = await resolveStaffActor(tx, db, caller);
+    assertStaffPermission(actor, 'cutting.pause');
     const orderRef = db.collection('orders').doc(orderId);
     const orderSnap = await tx.get(orderRef);
     if (!orderSnap.exists) {
@@ -388,6 +392,7 @@ export const resumeCutting = createCallable('resumeCutting', async (request) => 
 
   await db.runTransaction(async (tx) => {
     const actor = await resolveStaffActor(tx, db, caller);
+    assertStaffPermission(actor, 'cutting.resume');
     const orderRef = db.collection('orders').doc(orderId);
     const orderSnap = await tx.get(orderRef);
     if (!orderSnap.exists) {
@@ -457,6 +462,7 @@ export const completeCutting = createCallable('completeCutting', async (request)
 
   await db.runTransaction(async (tx) => {
     const actor = await resolveStaffActor(tx, db, caller);
+    assertStaffPermission(actor, 'cutting.complete');
     const orderRef = db.collection('orders').doc(orderId);
     const [orderSnap, stages, assignedTablesSnap] = await Promise.all([
       tx.get(orderRef),
@@ -469,8 +475,13 @@ export const completeCutting = createCallable('completeCutting', async (request)
     }
     const order = orderSnap.data();
 
-    const currentIdx = stages.findIndex((s) => s.id === order.stageId);
-    const currentStage = currentIdx >= 0 ? stages[currentIdx] : null;
+    const orderStages =
+      Array.isArray(order.workflowStagesSnapshot) && order.workflowStagesSnapshot.length > 0
+        ? order.workflowStagesSnapshot
+        : stages;
+
+    const currentIdx = orderStages.findIndex((s) => s.id === order.stageId);
+    const currentStage = currentIdx >= 0 ? orderStages[currentIdx] : null;
     if (!isCuttingStage(currentStage)) {
       throw new HttpsError(
         'failed-precondition',
@@ -478,7 +489,7 @@ export const completeCutting = createCallable('completeCutting', async (request)
       );
     }
 
-    const nextStage = stages[currentIdx + 1];
+    const nextStage = orderStages[currentIdx + 1];
     if (!nextStage) {
       throw new HttpsError(
         'failed-precondition',
@@ -516,6 +527,7 @@ export const completeCutting = createCallable('completeCutting', async (request)
       cuttingCompletedAt: now,
       stageHistory: nextHistory,
       stageId: nextStage.id,
+      currentStageStatus: STAGE_STATUSES.PENDING,
       customerNote: nextNote,
       updatedAt: now,
     };
@@ -526,6 +538,7 @@ export const completeCutting = createCallable('completeCutting', async (request)
       cuttingCompletedAt: now,
       stageHistory: nextHistory,
       stageId: nextStage.id,
+      currentStageStatus: STAGE_STATUSES.PENDING,
       customerNote: nextNote,
       updatedAt: now,
     });

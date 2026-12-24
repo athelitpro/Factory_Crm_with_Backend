@@ -13,6 +13,7 @@ export const CUSTOMER_ORDER_ALLOWED_KEYS = [
   'createdAt',
   'updatedAt',
   'stageId',
+  'currentStageStatus',
   'stageHistory',
   'totalQty',
   'items',
@@ -69,7 +70,11 @@ export function buildCustomerOrderProjection(order, status = 'active', dispatche
     dueDate: String(order.dueDate || ''),
     createdAt: String(order.createdAt || (order.orderCreatedAt ? String(order.orderCreatedAt).slice(0, 10) : '')),
     updatedAt: String(order.updatedAt || dispatchedAt || new Date().toISOString()),
-    stageId: String(order.stageId || (status === 'dispatched' ? 'stg-dispatch' : '')),
+    stageId: String(order.stageId || (status === 'dispatched' ? 'stg-despatch' : '')),
+    currentStageStatus:
+      status === 'dispatched'
+        ? 'completed'
+        : String(order.currentStageStatus || 'pending'),
     stageHistory: sanitizeStageHistoryForCustomer(order.stageHistory),
     totalQty: Number(order.totalQty) || 0,
     items: sanitizeItemsForCustomer(order.items, order.productType),

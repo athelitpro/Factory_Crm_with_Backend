@@ -23,6 +23,8 @@ export function createCallable(name, optionsOrHandler, maybeHandler) {
 
   const callableOptions = {
     region: 'asia-south1',
+    minInstances: 0,
+    maxInstances: 5,
     timeoutSeconds: 60,
     memory: '256MiB',
     ...options,

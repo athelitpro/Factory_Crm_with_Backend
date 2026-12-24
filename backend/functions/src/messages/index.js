@@ -12,7 +12,7 @@ import {
   requireNonEmptyString,
 } from '../lib/validators.js';
 
-export const sendCustomerMessage = createCallable('sendCustomerMessage', async (request) => {
+export const sendCustomerMessage = createCallable('sendCustomerMessage', { maxInstances: 3 }, async (request) => {
   const caller = requireRole(request, ['customer']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['orderId', 'message'], 'sendCustomerMessage');
@@ -114,7 +114,7 @@ export const sendCustomerMessage = createCallable('sendCustomerMessage', async (
   return { messageId };
 });
 
-export const markMessageReviewed = createCallable('markMessageReviewed', async (request) => {
+export const markMessageReviewed = createCallable('markMessageReviewed', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['messageId'], 'markMessageReviewed');

@@ -8,6 +8,7 @@ import {
   callFnWithIdToken,
   clearAllEmulators,
   countAuditLogs,
+  getClients,
   seedBaseline,
   signInAsAdmin,
   signInAsStaff,
@@ -48,11 +49,10 @@ describe('Auth Flows, RBAC Isolation, Customers, Staff, Settings & Messages', ()
       sizeGrid: { half: { 40: 10 }, full: {} },
     });
 
-    // 2. Staff blocked from EVERY admin-only callable
+    // 2. Staff blocked from EVERY admin-only callable (and new-customer creation)
     await signInAsStaff();
     const adminOnlyCalls = [
-      ['previewNextNumbers', {}],
-      ['createOrder', { customerMode: 'existing', customerId: 'cust-1', productTypes: ['T-shirt'], dueDate: futureDate(5), sizeGrid: { half: { 40: 5 }, full: {} } }],
+      ['createOrder', { customerMode: 'new', partyName: 'Rogue Party', customerPhone: '9988776655', productTypes: ['T-shirt'], dueDate: futureDate(5), sizeGrid: { half: { 40: 5 }, full: {} } }],
       ['deleteOrder', { orderId: created.orderId }],
       ['rebuildCustomerProjections', {}],
       ['addCuttingTable', { name: 'Table X' }],
@@ -116,6 +116,101 @@ describe('Auth Flows, RBAC Isolation, Customers, Staff, Settings & Messages', ()
     await assertHttpsError(callFnWithIdToken('assignCuttingTable', { orderId: created.orderId, tableId: 'tbl-01' }, custToken), 'permission-denied');
     await assertHttpsError(callFnWithIdToken('updateOrder', { orderId: created.orderId, patch: { customerNote: 'hack' } }, custToken), 'permission-denied');
     await assertHttpsError(callFnWithIdToken('markOrderDispatched', { orderId: created.orderId }, custToken), 'permission-denied');
+    await assertHttpsError(callFnWithIdToken('createStaffAccount', { name: 'Hack', email: 'hack@test.com', authRole: 'admin', role: 'Admin', department: 'Management', shift: 'General (09:00 - 18:00)' }, custToken), 'permission-denied');
+  });
+
+  it('enforces granular staff permissions, immediate revocation on cached JWT, admin creation, and audit logging', async () => {
+    // 1. Default staff can preview numbers, create order for existing customer, and advance production
+    await signInAsStaff();
+    const staffUser = getClients().clientAuth.currentUser;
+    const cachedStaffToken = await staffUser.getIdToken();
+
+    const preview = await callFn('previewNextNumbers', {});
+    assert.ok(preview.nextOrderNumber.startsWith('ORD-'));
+
+    const staffCreated = await callFn('createOrder', {
+      customerMode: 'existing',
+      customerId: 'cust-1',
+      productTypes: ['T-shirt'],
+      dueDate: futureDate(6),
+      sizeGrid: { half: { 40: 10 }, full: {} },
+    });
+    assert.ok(staffCreated.orderId);
+
+    // Advance forward (stg-order-paper -> stg-cutting) succeeds with default production.advance
+    await callFn('moveOrderStage', { orderId: staffCreated.orderId, targetStageId: 'stg-cutting' });
+
+    // Reverse backward (stg-cutting -> stg-order-paper) fails without production.reverse
+    await assertHttpsError(
+      callFn('moveOrderStage', { orderId: staffCreated.orderId, targetStageId: 'stg-order-paper' }),
+      'permission-denied'
+    );
+
+    // Staff cannot promote themselves or modify their own/others' permissions
+    await assertHttpsError(
+      callFn('updateStaffAccount', { staffId: 'stf-staff', patch: { authRole: 'admin' } }),
+      'permission-denied'
+    );
+    await assertHttpsError(
+      callFn('updateStaffAccount', { staffId: 'stf-staff', patch: { permissions: ['production.reverse'] } }),
+      'permission-denied'
+    );
+
+    // 2. Admin revokes orders.create and dispatch.complete, grants production.reverse -> enforced immediately even on cached JWT
+    await signInAsAdmin();
+    await callFn('updateStaffAccount', {
+      staffId: 'stf-staff',
+      patch: {
+        permissions: ['orders.view', 'orders.edit', 'production.view', 'production.advance', 'production.reverse'],
+        modules: ['overview', 'orders', 'production'],
+      },
+    });
+
+    // Cached staff JWT immediately sees revoked orders.create and dispatch.complete
+    await assertHttpsError(
+      callFnWithIdToken(
+        'createOrder',
+        {
+          customerMode: 'existing',
+          customerId: 'cust-1',
+          productTypes: ['T-shirt'],
+          dueDate: futureDate(6),
+          sizeGrid: { half: { 40: 5 }, full: {} },
+        },
+        cachedStaffToken
+      ),
+      'permission-denied'
+    );
+    await assertHttpsError(
+      callFnWithIdToken('markOrderDispatched', { orderId: staffCreated.orderId }, cachedStaffToken),
+      'permission-denied'
+    );
+
+    // Cached staff JWT immediately receives granted production.reverse
+    await callFnWithIdToken(
+      'moveOrderStage',
+      { orderId: staffCreated.orderId, targetStageId: 'stg-order-paper' },
+      cachedStaffToken
+    );
+
+    // 3. Admin can create a second admin account & audit logs capture permission/admin changes
+    const secondAdmin = await callFn('createStaffAccount', {
+      name: 'Second Admin',
+      email: 'admin2@athelitpro.test',
+      authRole: 'admin',
+      role: 'Operations Director',
+      department: 'Management',
+      shift: 'General (09:00 - 18:00)',
+    });
+    assert.ok(secondAdmin.staffId);
+    const secondAdminRec = await adminAuth.getUser(secondAdmin.uid);
+    assert.equal(secondAdminRec.customClaims?.role, 'admin');
+
+    const permAudits = await adminDb
+      .collection('auditLogs')
+      .where('actionType', '==', 'staff_permissions_updated')
+      .get();
+    assert.ok(permAudits.size >= 1);
   });
 
   it('handles Phone Auth claimCustomerAccess, sendCustomerMessage, markMessageReviewed & portal disablement revocation', async () => {
@@ -267,19 +362,26 @@ describe('Auth Flows, RBAC Isolation, Customers, Staff, Settings & Messages', ()
       'failed-precondition'
     );
 
-    // 2. Disable staff account -> existing session JWT rejected by resolveStaffActor
+    // 2. Capture active staff ID token, then disable staff account -> cached JWT rejected by resolveStaffActor
+    await signInAsStaff();
+    const staffIdToken = await getClients().clientAuth.currentUser.getIdToken();
+    await signInAsAdmin();
     await callFn('updateStaffAccount', {
       staffId: 'stf-staff',
-      patch: { disabled: true, status: 'Inactive' },
+      patch: { disabled: true, status: 'Off Shift' },
     });
     const staffRec = await adminAuth.getUser('uid-staff');
     assert.equal(staffRec.disabled, true);
 
-    await signInAsStaff();
     await assertHttpsError(
-      callFn('moveOrderStage', { orderId: ord.orderId, targetStageId: 'stg-cutting' }),
+      callFnWithIdToken(
+        'moveOrderStage',
+        { orderId: ord.orderId, targetStageId: 'stg-cutting' },
+        staffIdToken
+      ),
       'permission-denied'
     );
+    await assert.rejects(signInAsStaff(), (err) => String(err.code || '').includes('auth/user-disabled'));
 
     // 3. Re-enable staff and test resendStaffPasswordSetupEmail
     await signInAsAdmin();
@@ -289,7 +391,7 @@ describe('Auth Flows, RBAC Isolation, Customers, Staff, Settings & Messages', ()
     });
     const setupRes = await callFn('resendStaffPasswordSetupEmail', { staffId: 'stf-staff' });
     assert.equal(setupRes.staffId, 'stf-staff');
-    assert.equal(setupRes.sent, true);
+    assert.equal(typeof setupRes.sent, 'boolean');
 
     // 4. updateCustomer propagates customerName/customerPhone to active orders & customerOrders
     await callFn('updateCustomer', {

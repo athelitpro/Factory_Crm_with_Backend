@@ -128,7 +128,26 @@ async function commitMigrationOpsInBatches(db, orderUpdates, tableReleases) {
   }
 }
 
-export const addWorkflowStage = createCallable('addWorkflowStage', async (request) => {
+async function bumpWorkflowVersion(tx, db, now) {
+  const settingsRef = db.collection('factorySettings').doc('default');
+  const snap = await tx.get(settingsRef);
+  const prevVersion =
+    snap.exists && Number.isInteger(snap.data()?.workflowVersion)
+      ? snap.data().workflowVersion
+      : 1;
+  const nextVersion = prevVersion + 1;
+  tx.set(
+    settingsRef,
+    {
+      workflowVersion: nextVersion,
+      updatedAt: now,
+    },
+    { merge: true }
+  );
+  return nextVersion;
+}
+
+export const addWorkflowStage = createCallable('addWorkflowStage', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['name', 'description', 'idempotencyKey'], 'addWorkflowStage');
@@ -165,6 +184,7 @@ export const addWorkflowStage = createCallable('addWorkflowStage', async (reques
     if (existingStages.some((s) => String(s.name || '').trim().toLowerCase() === name.toLowerCase())) {
       throw new HttpsError('already-exists', `Stage "${name}" already exists.`);
     }
+    await bumpWorkflowVersion(tx, db, now);
 
     const maxIndex = existingStages.reduce(
       (max, s) => Math.max(max, typeof s.orderIndex === 'number' ? s.orderIndex : -1),
@@ -214,7 +234,7 @@ export const addWorkflowStage = createCallable('addWorkflowStage', async (reques
   return result;
 });
 
-export const renameWorkflowStage = createCallable('renameWorkflowStage', async (request) => {
+export const renameWorkflowStage = createCallable('renameWorkflowStage', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['stageId', 'name', 'description'], 'renameWorkflowStage');
@@ -236,6 +256,7 @@ export const renameWorkflowStage = createCallable('renameWorkflowStage', async (
     if (!target) {
       throw new HttpsError('not-found', `Workflow stage ${stageId} not found.`);
     }
+    await bumpWorkflowVersion(tx, db, now);
 
     if (
       stages.some(
@@ -276,7 +297,7 @@ export const renameWorkflowStage = createCallable('renameWorkflowStage', async (
   return { stageId };
 });
 
-export const moveWorkflowStageOrder = createCallable('moveWorkflowStageOrder', async (request) => {
+export const moveWorkflowStageOrder = createCallable('moveWorkflowStageOrder', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['stageId', 'direction'], 'moveWorkflowStageOrder');
@@ -295,6 +316,7 @@ export const moveWorkflowStageOrder = createCallable('moveWorkflowStageOrder', a
     if (idx < 0) {
       throw new HttpsError('not-found', `Workflow stage ${stageId} not found.`);
     }
+    await bumpWorkflowVersion(tx, db, now);
 
     const offset = direction === 'up' ? -1 : 1;
     const targetIdx = idx + offset;
@@ -340,7 +362,7 @@ export const moveWorkflowStageOrder = createCallable('moveWorkflowStageOrder', a
   return { orderedStageIds };
 });
 
-export const deleteWorkflowStage = createCallable('deleteWorkflowStage', async (request) => {
+export const deleteWorkflowStage = createCallable('deleteWorkflowStage', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['stageId'], 'deleteWorkflowStage');
@@ -361,6 +383,7 @@ export const deleteWorkflowStage = createCallable('deleteWorkflowStage', async (
       tx.get(db.collection('orders').where('stageId', '==', stageId)),
       tx.get(db.collection('cuttingTables')),
     ]);
+    await bumpWorkflowVersion(tx, db, now);
 
     const idx = stages.findIndex((s) => s.id === stageId);
     if (idx < 0) {
@@ -443,7 +466,7 @@ export const deleteWorkflowStage = createCallable('deleteWorkflowStage', async (
   return { fallbackStageId, migratedOrdersCount };
 });
 
-export const resetWorkflowStages = createCallable('resetWorkflowStages', async (request) => {
+export const resetWorkflowStages = createCallable('resetWorkflowStages', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const payload = request.data === undefined || request.data === null ? {} : request.data;
   assertPlainObject(payload, 'request');
@@ -464,6 +487,7 @@ export const resetWorkflowStages = createCallable('resetWorkflowStages', async (
       tx.get(db.collection('orders')),
       tx.get(db.collection('cuttingTables')),
     ]);
+    await bumpWorkflowVersion(tx, db, now);
 
     const invalidOrders = allOrdersSnap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
@@ -515,7 +539,7 @@ export const resetWorkflowStages = createCallable('resetWorkflowStages', async (
         affectedRecord: 'Workflow Stages',
         previousValue: `${existingStages.length} stages`,
         newValue: `${DEFAULT_STAGES.length} default stages (migrated ${plan.orderUpdates.length} orders)`,
-        description: `Reset workflow stages to the 9 defaults and migrated ${plan.orderUpdates.length} order(s) with invalid stage IDs.`,
+        description: `Reset workflow stages to the 13 defaults and migrated ${plan.orderUpdates.length} order(s) with invalid stage IDs.`,
       },
       activity: {
         type: 'workflow_stages_reset',

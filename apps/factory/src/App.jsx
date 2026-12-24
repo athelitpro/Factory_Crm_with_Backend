@@ -19,7 +19,11 @@ import {
 import {
   ARCHIVE_START_YEAR,
   DEFAULT_STAGES,
+  DEFAULT_STAFF_MODULES,
+  DEFAULT_STAFF_PERMISSIONS,
   GARMENT_SIZES,
+  STAFF_MODULES,
+  STAFF_PERMISSIONS,
 } from '../../../shared/constants';
 import { extractFirebaseErrorMessage, isFirebaseConfigured } from '../../../shared/firebase';
 import { getCuttingStageId } from './services/crmRepository';
@@ -31,6 +35,7 @@ import {
   subscribeArchivedOrders,
   subscribeFactoryAuth,
   subscribeFactoryWorkspace,
+  subscribeOwnStaffProfile,
 } from './services/firebaseRepository';
 import { LoginPage } from './pages/LoginPage';
 import { AppShell } from './components/layout/AppShell';
@@ -80,6 +85,7 @@ function mergeAuditPages(latestPage, existingLogs) {
 
 export function App() {
   const [user, setUser] = useState(null);
+  const [staffProfile, setStaffProfile] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState('');
 
@@ -135,6 +141,7 @@ export function App() {
     setWorkspaceError('');
     setActionError('');
     setArchiveError('');
+    setStaffProfile(null);
     setSearchQuery('');
     setSelectedOrderId(null);
     loadedExtraAuditRef.current = false;
@@ -168,6 +175,27 @@ export function App() {
     );
     return () => unsub();
   }, [resetWorkspaceState]);
+
+  // Real-time own staff profile subscription (reflects permission changes & deactivation immediately)
+  useEffect(() => {
+    if (user?.role !== 'staff' || !user?.staffId) {
+      setStaffProfile(null);
+      return undefined;
+    }
+    const unsub = subscribeOwnStaffProfile(
+      user.staffId,
+      (profile) => {
+        if (!profile || profile.disabled === true) {
+          setAuthError('Your staff account has been disabled by an administrator.');
+          signOutFactory().catch(() => null);
+          return;
+        }
+        setStaffProfile(profile);
+      },
+      (msg) => setWorkspaceError(msg)
+    );
+    return () => unsub();
+  }, [user?.role, user?.staffId]);
 
   // Role-aware Firestore real-time listeners
   useEffect(() => {
@@ -290,9 +318,9 @@ export function App() {
     return factoryApi.updateOrder(orderId, patch);
   };
 
-  const handleMoveOrderStage = async (orderId, targetStageId, customerNote) =>
+  const handleMoveOrderStage = async (orderId, targetStageId, customerNote, extra = {}) =>
     runAction(
-      () => factoryApi.moveOrderStage(orderId, targetStageId, customerNote),
+      () => factoryApi.moveOrderStage(orderId, targetStageId, customerNote, extra),
       'Failed to move order stage.'
     );
 
@@ -375,6 +403,12 @@ export function App() {
     runAction(
       () => factoryApi.updateStaffAccount(staffId, patch),
       'Failed to update staff account.'
+    );
+
+  const handleResendStaffReset = async (staffId) =>
+    runAction(
+      () => factoryApi.resendStaffPasswordSetupEmail(staffId),
+      'Failed to send password reset email.'
     );
 
   // Workflow Stage mutations (Admin)
@@ -479,6 +513,29 @@ export function App() {
     );
   }
 
+  const effectiveUser =
+    user.role === 'admin'
+      ? {
+          ...user,
+          modules: STAFF_MODULES.map((m) => m.id),
+          permissions: STAFF_PERMISSIONS.map((p) => p.id),
+        }
+      : {
+          ...user,
+          modules: Array.isArray(staffProfile?.modules)
+            ? staffProfile.modules
+            : DEFAULT_STAFF_MODULES,
+          permissions: Array.isArray(staffProfile?.permissions)
+            ? staffProfile.permissions
+            : DEFAULT_STAFF_PERMISSIONS,
+        };
+
+  const hasModule = (modId) =>
+    effectiveUser.role === 'admin' || effectiveUser.modules.includes(modId);
+  const hasPermission = (perm) =>
+    effectiveUser.role === 'admin' || effectiveUser.permissions.includes(perm);
+  const canCreateOrder = hasModule('new-order') && hasPermission('orders.create');
+
   const attentionCount = orders.filter((o) => o.attentionFlag).length;
   const cuttingStageId = getCuttingStageId(stages);
   const collectionLineCount = orders.filter(
@@ -487,7 +544,7 @@ export function App() {
   const unreadMessagesCount = customerMessages.filter((m) => m.status === 'new').length;
 
   let navItems = [];
-  if (user.role === 'admin') {
+  if (effectiveUser.role === 'admin') {
     navItems = [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard, section: 'WORKSPACE', badge: attentionCount },
       { id: 'orders', label: 'Orders', icon: ClipboardList, section: 'PRODUCTION' },
@@ -503,27 +560,31 @@ export function App() {
       { id: 'audit-trail', label: 'Audit Trail', icon: ShieldCheck, section: 'INSIGHTS' },
       { id: 'settings', label: 'Settings', icon: Settings, section: 'INSIGHTS' },
     ];
-  } else if (user.role === 'staff') {
-    navItems = [
+  } else if (effectiveUser.role === 'staff') {
+    const staffNavPool = [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard, section: 'WORKSPACE', badge: attentionCount },
       { id: 'orders', label: 'Orders', icon: ClipboardList, section: 'PRODUCTION' },
       { id: 'collection-line', label: 'Collection Line', icon: Layers, section: 'PRODUCTION', badge: collectionLineCount },
       { id: 'cutting-tables', label: 'Cutting Tables', icon: Scissors, section: 'PRODUCTION' },
       { id: 'production', label: 'Production', icon: Factory, section: 'PRODUCTION' },
       { id: 'order-history', label: 'Order History', icon: History, section: 'RECORDS' },
+      { id: 'reports', label: 'Reports', icon: BarChart3, section: 'INSIGHTS' },
+    ].filter((item) => hasModule(item.id));
+    navItems = [
+      ...staffNavPool,
       { id: 'settings', label: 'Settings', icon: Settings, section: 'ACCOUNT' },
     ];
   }
 
   const currentNav =
-    activePage === 'new-order' && user.role === 'admin'
+    activePage === 'new-order' && canCreateOrder
       ? { id: 'new-order', label: 'New order' }
       : navItems.find((n) => n.id === activePage) || navItems[0];
   const selectedOrder = orders.find((o) => o.id === selectedOrderId) || null;
 
   return (
     <AppShell
-      user={user}
+      user={effectiveUser}
       navItems={navItems}
       activePage={currentNav.id}
       onNavigate={(page) => {
@@ -540,7 +601,7 @@ export function App() {
         currentNav.id !== 'stages'
       }
       onLogout={handleLogout}
-      onNewOrder={handleTriggerNewOrder}
+      onNewOrder={canCreateOrder ? handleTriggerNewOrder : undefined}
     >
       {workspaceError && (
         <div className="ui-alert ui-alert--error" role="alert" style={{ marginBottom: 14 }}>
@@ -590,7 +651,7 @@ export function App() {
         </div>
       ) : (
         <div key={currentNav.id} className="page-transition">
-          {currentNav.id === 'new-order' && user.role === 'admin' && (
+          {currentNav.id === 'new-order' && canCreateOrder && (
             <NewOrderView
               orders={orders}
               customers={customers}
@@ -604,7 +665,7 @@ export function App() {
 
           {currentNav.id === 'overview' && (
             <OverviewView
-              user={user}
+              user={effectiveUser}
               orders={orders}
               stages={stages}
               customers={customers}
@@ -614,13 +675,13 @@ export function App() {
               searchQuery={searchQuery}
               onSelectOrder={(o) => setSelectedOrderId(o.id)}
               onNavigate={setActivePage}
-              onNewOrder={handleTriggerNewOrder}
+              onNewOrder={canCreateOrder ? handleTriggerNewOrder : undefined}
             />
           )}
 
           {currentNav.id === 'orders' && (
             <OrdersView
-              user={user}
+              user={effectiveUser}
               orders={orders}
               stages={stages}
               customers={customers}
@@ -628,7 +689,7 @@ export function App() {
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
               onSelectOrder={(o) => setSelectedOrderId(o.id)}
-              onNewOrderPage={handleTriggerNewOrder}
+              onNewOrderPage={canCreateOrder ? handleTriggerNewOrder : undefined}
             />
           )}
 
@@ -664,7 +725,7 @@ export function App() {
 
           {currentNav.id === 'production' && (
             <ProductionView
-              user={user}
+              user={effectiveUser}
               orders={orders}
               stages={stages}
               customers={customers}
@@ -673,7 +734,7 @@ export function App() {
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
               onSelectOrder={(o) => setSelectedOrderId(o.id)}
-              onNewOrderPage={handleTriggerNewOrder}
+              onNewOrderPage={canCreateOrder ? handleTriggerNewOrder : undefined}
             />
           )}
 
@@ -710,19 +771,21 @@ export function App() {
             />
           )}
 
-          {currentNav.id === 'staff' && user.role === 'admin' && (
+          {currentNav.id === 'staff' && effectiveUser.role === 'admin' && (
             <StaffView
               staffList={staffList}
+              currentUser={effectiveUser}
               orders={orders}
               stages={stages}
               searchQuery={searchQuery}
               onAddStaff={handleAddStaff}
               onUpdateStaff={handleUpdateStaff}
+              onResendPasswordReset={handleResendStaffReset}
               onSelectOrder={(o) => setSelectedOrderId(o.id)}
             />
           )}
 
-          {currentNav.id === 'reports' && user.role === 'admin' && (
+          {currentNav.id === 'reports' && hasModule('reports') && hasPermission('reports.view') && (
             <ReportsView
               orders={orders}
               stages={stages}

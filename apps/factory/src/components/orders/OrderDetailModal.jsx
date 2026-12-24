@@ -23,6 +23,7 @@ import {
   GARMENT_SIZES,
   CUTTING_PROGRESS_STATUSES,
   CUTTING_TABLE_STATUSES,
+  STAGE_STATUS_LABELS,
   computeSizeTotals,
 } from '../../../../../shared/constants';
 import { extractFirebaseErrorMessage } from '../../../../../shared/firebase';
@@ -125,12 +126,18 @@ export function OrderDetailModal({
 
   if (!order) return null;
 
+  const effectiveStages =
+    Array.isArray(order.workflowStagesSnapshot) && order.workflowStagesSnapshot.length > 0
+      ? order.workflowStagesSnapshot
+      : stages;
   const currentIdx = Math.max(
     0,
-    stages.findIndex((s) => s.id === stageId)
+    effectiveStages.findIndex((s) => s.id === stageId)
   );
-  const currentStage = stages[currentIdx];
-  const nextStage = stages[currentIdx + 1];
+  const currentStage = effectiveStages[currentIdx];
+  const nextStage = effectiveStages[currentIdx + 1];
+  const currentStageStatus = order.currentStageStatus || 'pending';
+  const currentStageStatusLabel = STAGE_STATUS_LABELS[currentStageStatus] || 'Pending';
   const assignedStaff = staffList.find((s) => s.id === assignedStaffId);
   const isAdmin = userRole === 'admin';
   const inCuttingStage = isCuttingStage(currentStage);
@@ -551,8 +558,45 @@ export function OrderDetailModal({
 
           {/* Circular Stage Timeline Card */}
           <div className="od-timeline-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--color-ink-secondary)' }}>
+                  Stage Status:
+                </span>
+                <Badge tone={currentStageStatus === 'completed' ? 'success' : currentStageStatus === 'in_progress' ? 'blue' : 'warning'}>
+                  {currentStageStatusLabel}
+                </Badge>
+                {order.workflowVersion && (
+                  <span style={{ fontSize: 11.5, color: 'var(--color-ink-muted)' }}>
+                    Workflow v{order.workflowVersion}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {currentStageStatus === 'pending' && onMoveOrderStage && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={isBusy}
+                    onClick={() => onMoveOrderStage(order.id, order.stageId, undefined, { targetStageStatus: 'in_progress' })}
+                  >
+                    Mark In Progress
+                  </Button>
+                )}
+                {currentStageStatus !== 'completed' && onMoveOrderStage && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={isBusy}
+                    onClick={() => onMoveOrderStage(order.id, order.stageId, undefined, { targetStageStatus: 'completed' })}
+                  >
+                    Mark Completed
+                  </Button>
+                )}
+              </div>
+            </div>
             <div className="od-timeline" role="group" aria-label="Production workflow stages">
-              {stages.map((s, idx) => {
+              {effectiveStages.map((s, idx) => {
                 const isDone = idx < currentIdx;
                 const isCurrent = idx === currentIdx;
                 return (
@@ -573,7 +617,7 @@ export function OrderDetailModal({
                     </span>
                     <span className="od-step__name">{s.name}</span>
                     <span className="od-step__status">
-                      {isDone ? 'Done' : isCurrent ? 'In Progress' : 'Waiting'}
+                      {isDone ? 'Completed' : isCurrent ? currentStageStatusLabel : 'Waiting'}
                     </span>
                   </div>
                 );

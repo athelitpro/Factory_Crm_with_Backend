@@ -27,15 +27,19 @@ export const BUCKET_NAME = `${PROJECT_ID}.appspot.com`;
 export const API_KEY = 'demo-api-key';
 
 const DEFAULT_STAGES = [
-  { id: 'stg-order-placed', name: 'Order Placed', description: 'Order specs, sizing & artwork confirmed', orderIndex: 0 },
+  { id: 'stg-order-paper', name: 'Order Paper', description: 'Order specs, sizing & artwork confirmed', orderIndex: 0 },
   { id: 'stg-cutting', name: 'Cutting', description: 'Fabric layup and precision pattern cutting', orderIndex: 1 },
-  { id: 'stg-printing', name: 'Printing', description: 'Sublimation, DTF, or screen printing', orderIndex: 2 },
-  { id: 'stg-fusing', name: 'Fusing', description: 'Heat transfer & interlining fusing', orderIndex: 3 },
-  { id: 'stg-sewing', name: 'Sewing', description: 'Panel assembly & flatlock stitching', orderIndex: 4 },
-  { id: 'stg-finishing', name: 'Finishing', description: 'Thread trimming, labels & QC inspection', orderIndex: 5 },
-  { id: 'stg-pressing', name: 'Pressing', description: 'Steam pressing & wrinkle removal', orderIndex: 6 },
-  { id: 'stg-packaging', name: 'Packaging', description: 'Size sorting, polybagging & barcoding', orderIndex: 7 },
-  { id: 'stg-dispatch', name: 'Dispatch', description: 'Carton sealing & carrier handover', orderIndex: 8 },
+  { id: 'stg-designing', name: 'Designing', description: 'Artwork layout and pattern designing', orderIndex: 2 },
+  { id: 'stg-export', name: 'Export', description: 'Print file preparation and export', orderIndex: 3 },
+  { id: 'stg-printing', name: 'Printing', description: 'Sublimation, DTF, or screen printing', orderIndex: 4 },
+  { id: 'stg-fuzing', name: 'Fuzing', description: 'Heat transfer & interlining fuzing', orderIndex: 5 },
+  { id: 'stg-shorting', name: 'Shorting', description: 'Panel sorting and batch shorting', orderIndex: 6 },
+  { id: 'stg-on-machine', name: 'On Machine', description: 'Stitching and machine assembly', orderIndex: 7 },
+  { id: 'stg-finishing', name: 'Finishing', description: 'Thread trimming, labels & QC inspection', orderIndex: 8 },
+  { id: 'stg-iron', name: 'Iron', description: 'Steam ironing & pressing', orderIndex: 9 },
+  { id: 'stg-packaging', name: 'Packaging', description: 'Size sorting, polybagging & barcoding', orderIndex: 10 },
+  { id: 'stg-ready-for-despatch', name: 'Ready For Despatch', description: 'Packed and staged for carrier pickup', orderIndex: 11 },
+  { id: 'stg-despatch', name: 'Despatch', description: 'Carton sealing & carrier handover', orderIndex: 12 },
 ];
 
 export const adminApp =
@@ -278,11 +282,16 @@ export async function signInWithEmulatorPhone(phoneNumberE164) {
     throw new Error(`sendVerificationCode failed: ${JSON.stringify(sendJson)}`);
   }
 
-  const oobRes = await fetch(
-    `http://127.0.0.1:9099/emulator/v1/projects/${PROJECT_ID}/oobCodes`
-  );
-  const oobJson = await oobRes.json();
-  const codes = (oobJson.oobCodes || []).filter((c) => c.phoneNumber === phoneNumberE164);
+  const [verifyCodeRes, oobRes] = await Promise.all([
+    fetch(`http://127.0.0.1:9099/emulator/v1/projects/${PROJECT_ID}/verificationCodes`),
+    fetch(`http://127.0.0.1:9099/emulator/v1/projects/${PROJECT_ID}/oobCodes`),
+  ]);
+  const verifyCodeJson = verifyCodeRes.ok ? await verifyCodeRes.json() : {};
+  const oobJson = oobRes.ok ? await oobRes.json() : {};
+  const codes = [
+    ...(verifyCodeJson.verificationCodes || []),
+    ...(oobJson.oobCodes || []),
+  ].filter((c) => c.phoneNumber === phoneNumberE164);
   const latest = codes[codes.length - 1];
   if (!latest) {
     throw new Error(`No emulator SMS code found for ${phoneNumberE164}`);
@@ -345,6 +354,7 @@ export async function callFnWithIdToken(name, data = {}, idToken = null) {
       NOT_FOUND: 'functions/not-found',
       ALREADY_EXISTS: 'functions/already-exists',
       FAILED_PRECONDITION: 'functions/failed-precondition',
+      RESOURCE_EXHAUSTED: 'functions/resource-exhausted',
       INTERNAL: 'functions/internal',
     };
     err.code = statusMap[body?.error?.status] || `functions/${String(body?.error?.status || 'unknown').toLowerCase()}`;
@@ -370,11 +380,10 @@ export async function assertHttpsError(promise, expectedCode) {
 }
 
 export async function uploadOrderTestFile(storagePath, contentType, byteLength = 64) {
-  const { clientStorage } = getClients();
-  const fileRef = storageRef(clientStorage, storagePath);
-  const bytes = new Uint8Array(byteLength);
-  bytes.fill(65);
-  await uploadBytes(fileRef, bytes, { contentType });
+  const buf = Buffer.alloc(byteLength, 65);
+  await adminStorage.bucket(BUCKET_NAME).file(storagePath).save(buf, {
+    metadata: { contentType },
+  });
   return `https://firebasestorage.googleapis.com/v0/b/${BUCKET_NAME}/o/${encodeURIComponent(storagePath)}?alt=media`;
 }
 

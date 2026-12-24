@@ -5,7 +5,8 @@ export const healthCheck = onRequest(
   {
     region: 'asia-south1',
     cors: false,
-    maxInstances: 10,
+    minInstances: 0,
+    maxInstances: 2,
     timeoutSeconds: 10,
   },
   (req, res) => {
@@ -91,5 +92,6 @@ export {
   markMessageReviewed,
 } from './src/messages/index.js';
 
-// Scheduled Storage Orphan Cleanup
-export { cleanupOrphanedStorageFiles } from './src/maintenance/index.js';
+// Scheduled Storage Orphan Cleanup — intentionally excluded from initial deployment
+// (deferred until explicitly approved to avoid Cloud Scheduler / automated deletion).
+// export { cleanupOrphanedStorageFiles } from './src/maintenance/index.js';

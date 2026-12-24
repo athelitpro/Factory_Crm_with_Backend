@@ -81,7 +81,7 @@ function createMockDb(seed = {}) {
 }
 
 describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)', () => {
-  it('exports all 35 expected Firebase Functions including new audit callables and scheduler', () => {
+  it('exports all 34 expected Firebase Functions (cleanupOrphanedStorageFiles deferred)', () => {
     const expected = [
       'healthCheck',
       'claimCustomerAccess',
@@ -117,8 +117,8 @@ describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)',
       'updateGarmentSizes',
       'sendCustomerMessage',
       'markMessageReviewed',
-      'cleanupOrphanedStorageFiles',
     ];
+    assert.equal(backendExports.cleanupOrphanedStorageFiles, undefined);
     for (const fnName of expected) {
       assert.equal(typeof backendExports[fnName], 'function', `Missing export: ${fnName}`);
     }
@@ -360,7 +360,7 @@ describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)',
       { id: 'tbl-01', status: 'Occupied', assignedOrderId: 'ORD-1' },
     ];
 
-    const plan = planOrderStageMigration(orders, tables, 'stg-order-placed', '2026-12-20T00:00:00.000Z');
+    const plan = planOrderStageMigration(orders, tables, 'stg-order-paper', '2026-12-20T00:00:00.000Z');
     assert.equal(plan.tableReleases.length, 1);
     assert.equal(plan.tableReleases[0].tableId, 'tbl-01');
     assert.equal(plan.tableReleases[0].patch.status, 'Available');
@@ -405,11 +405,11 @@ describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)',
       ],
       customerOrders: [
         { id: 'ORD-2401', customerId: 'c1', stageId: 'stg-cutting', totalQty: 20, status: 'active' },
-        { id: 'ORD-2400', customerId: 'c1', stageId: 'stg-dispatch', totalQty: 15, status: 'dispatched' },
+        { id: 'ORD-2400', customerId: 'c1', stageId: 'stg-despatch', totalQty: 15, status: 'dispatched' },
       ],
       cuttingTables: [{ id: 'tbl-01', assignedOrderId: 'ORD-2401' }],
       stages: [
-        { id: 'stg-order-placed', name: 'Order Placed' },
+        { id: 'stg-order-paper', name: 'Order Paper' },
         { id: 'stg-cutting', name: 'Cutting' },
       ],
       counters: { lastOrderNumber: 2401, lastBillNumber: 1081 },
@@ -423,7 +423,7 @@ describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)',
       archivedOrders: [],
       customerOrders: [],
       cuttingTables: [{ id: 'tbl-01', assignedOrderId: null }],
-      stages: [{ id: 'stg-order-placed', name: 'Order Placed' }],
+      stages: [{ id: 'stg-order-paper', name: 'Order Paper' }],
       counters: { lastOrderNumber: 2400, lastBillNumber: 1080 },
     });
     assert.equal(broken.ok, false);

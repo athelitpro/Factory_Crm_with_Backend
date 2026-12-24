@@ -8,7 +8,11 @@ import { writeAuditAndActivity } from '../lib/audit.js';
 import { createCallable } from '../lib/callable.js';
 import {
   AUTH_ROLES,
+  DEFAULT_STAFF_MODULES,
+  DEFAULT_STAFF_PERMISSIONS,
   STAFF_DEPARTMENTS,
+  STAFF_MODULE_IDS,
+  STAFF_PERMISSION_IDS,
   STAFF_SHIFTS,
   STAFF_STATUSES,
 } from '../lib/constants.js';
@@ -36,12 +40,32 @@ function deriveUsername(name, email) {
   return slug || email.split('@')[0] || 'staff';
 }
 
-export const createStaffAccount = createCallable('createStaffAccount', async (request) => {
+function sanitizeAllowedList(rawList, allowedList, fieldName) {
+  if (!Array.isArray(rawList)) {
+    throw new HttpsError('invalid-argument', `${fieldName} must be an array.`);
+  }
+  const allowedSet = new Set(allowedList);
+  const seen = new Set();
+  const clean = [];
+  for (let i = 0; i < rawList.length; i += 1) {
+    const val = requireNonEmptyString(rawList[i], `${fieldName}[${i}]`, { maxLength: 64 });
+    if (!allowedSet.has(val)) {
+      throw new HttpsError('invalid-argument', `Invalid ${fieldName} entry: ${val}`);
+    }
+    if (!seen.has(val)) {
+      seen.add(val);
+      clean.push(val);
+    }
+  }
+  return clean;
+}
+
+export const createStaffAccount = createCallable('createStaffAccount', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(
     data,
-    ['name', 'email', 'password', 'authRole', 'role', 'department', 'shift', 'idempotencyKey'],
+    ['name', 'email', 'password', 'authRole', 'role', 'department', 'shift', 'modules', 'permissions', 'idempotencyKey'],
     'createStaffAccount'
   );
 
@@ -52,6 +76,18 @@ export const createStaffAccount = createCallable('createStaffAccount', async (re
   const roleTitle = requireNonEmptyString(data.role, 'role', { maxLength: 120 });
   const department = requireEnum(data.department, STAFF_DEPARTMENTS, 'department');
   const shift = requireEnum(data.shift, STAFF_SHIFTS, 'shift');
+  const modules =
+    authRole === 'admin'
+      ? [...STAFF_MODULE_IDS]
+      : data.modules !== undefined
+      ? sanitizeAllowedList(data.modules, STAFF_MODULE_IDS, 'modules')
+      : [...DEFAULT_STAFF_MODULES];
+  const permissions =
+    authRole === 'admin'
+      ? [...STAFF_PERMISSION_IDS]
+      : data.permissions !== undefined
+      ? sanitizeAllowedList(data.permissions, STAFF_PERMISSION_IDS, 'permissions')
+      : [...DEFAULT_STAFF_PERMISSIONS];
 
   let password;
   if (data.password !== undefined && data.password !== null && data.password !== '') {
@@ -138,6 +174,8 @@ export const createStaffAccount = createCallable('createStaffAccount', async (re
         role: roleTitle,
         department,
         shift,
+        modules,
+        permissions,
         status: 'Active',
         disabled: false,
         createdAt: now,
@@ -203,7 +241,7 @@ export const createStaffAccount = createCallable('createStaffAccount', async (re
   };
 });
 
-export const updateStaffAccount = createCallable('updateStaffAccount', async (request) => {
+export const updateStaffAccount = createCallable('updateStaffAccount', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['staffId', 'patch'], 'updateStaffAccount');
@@ -212,7 +250,7 @@ export const updateStaffAccount = createCallable('updateStaffAccount', async (re
   const patch = assertPlainObject(data.patch, 'patch');
   rejectUnknownKeys(
     patch,
-    ['name', 'email', 'authRole', 'role', 'department', 'shift', 'status', 'disabled'],
+    ['name', 'email', 'authRole', 'role', 'department', 'shift', 'status', 'disabled', 'modules', 'permissions'],
     'updateStaffAccount.patch'
   );
 
@@ -248,6 +286,16 @@ export const updateStaffAccount = createCallable('updateStaffAccount', async (re
   }
   if (patch.disabled !== undefined) {
     normalizedPatch.disabled = optionalBoolean(patch.disabled, 'patch.disabled', false);
+  }
+  if (patch.modules !== undefined) {
+    normalizedPatch.modules = sanitizeAllowedList(patch.modules, STAFF_MODULE_IDS, 'patch.modules');
+  }
+  if (patch.permissions !== undefined) {
+    normalizedPatch.permissions = sanitizeAllowedList(
+      patch.permissions,
+      STAFF_PERMISSION_IDS,
+      'patch.permissions'
+    );
   }
 
   const db = getFirestore();
@@ -331,36 +379,72 @@ export const updateStaffAccount = createCallable('updateStaffAccount', async (re
       normalizedPatch.disabled !== undefined &&
       normalizedPatch.disabled !== Boolean(existing.disabled);
 
+    const prevPerms = Array.isArray(existing.permissions) ? existing.permissions : DEFAULT_STAFF_PERMISSIONS;
+    const prevModules = Array.isArray(existing.modules) ? existing.modules : DEFAULT_STAFF_MODULES;
+    const permsChanged =
+      normalizedPatch.permissions !== undefined || normalizedPatch.modules !== undefined;
+
+    if (effectiveNextRole === 'admin' && roleChanged) {
+      normalizedPatch.modules = [...STAFF_MODULE_IDS];
+      normalizedPatch.permissions = [...STAFF_PERMISSION_IDS];
+    }
+
     tx.update(staffRef, {
       ...normalizedPatch,
       updatedAt: now,
     });
 
-    const prevSummary = `${existing.authRole} · ${existing.status}${existing.disabled ? ' · Disabled' : ''}`;
-    const nextSummary = `${nextAuthRole} · ${normalizedPatch.status || existing.status}${effectiveNextDisabled ? ' · Disabled' : ''}`;
+    const prevSummary = permsChanged
+      ? `${existing.authRole} · modules(${prevModules.length}) · perms(${prevPerms.length})`
+      : `${existing.authRole} · ${existing.status}${existing.disabled ? ' · Disabled' : ''}`;
+    const nextModules = normalizedPatch.modules || prevModules;
+    const nextPerms = normalizedPatch.permissions || prevPerms;
+    const nextSummary = permsChanged
+      ? `${nextAuthRole} · modules(${nextModules.length}) · perms(${nextPerms.length})`
+      : `${nextAuthRole} · ${normalizedPatch.status || existing.status}${effectiveNextDisabled ? ' · Disabled' : ''}`;
+
+    const actionType = roleChanged
+      ? nextAuthRole === 'admin'
+        ? 'admin_role_granted'
+        : 'admin_role_revoked'
+      : disabledChanged
+      ? effectiveNextDisabled
+        ? 'staff_disabled'
+        : 'staff_enabled'
+      : permsChanged
+      ? 'staff_permissions_updated'
+      : 'staff_updated';
+
+    const actionLabel = roleChanged
+      ? nextAuthRole === 'admin'
+        ? 'Granted Admin role'
+        : 'Revoked Admin role'
+      : disabledChanged
+      ? effectiveNextDisabled
+        ? 'Disabled staff account'
+        : 'Enabled staff account'
+      : permsChanged
+      ? 'Updated staff permissions'
+      : 'Updated staff account';
 
     writeAuditAndActivity(tx, db, {
       actor,
       timestamp: now,
       audit: {
         category: 'Staff',
-        actionType: 'staff_updated',
-        actionLabel: disabledChanged
-          ? effectiveNextDisabled
-            ? 'Disabled staff account'
-            : 'Enabled staff account'
-          : 'Updated staff account',
+        actionType,
+        actionLabel,
         crmSection: 'Staff',
         partyName: null,
         orderNumber: null,
         affectedRecord: normalizedPatch.name || existing.name,
         previousValue: prevSummary,
         newValue: nextSummary,
-        description: `Updated staff profile/permissions for ${normalizedPatch.name || existing.name}.`,
+        description: `${actionLabel} for ${normalizedPatch.name || existing.name}.`,
       },
       activity: {
-        type: 'staff_updated',
-        message: `Updated staff member ${normalizedPatch.name || existing.name}`,
+        type: actionType,
+        message: `${actionLabel} (${normalizedPatch.name || existing.name})`,
         entityId: staffId,
       },
     });
@@ -392,6 +476,7 @@ export const updateStaffAccount = createCallable('updateStaffAccount', async (re
 
 export const resendStaffPasswordSetupEmail = createCallable(
   'resendStaffPasswordSetupEmail',
+  { maxInstances: 2 },
   async (request) => {
     const caller = requireRole(request, ['admin']);
     const data = assertPlainObject(request.data, 'request');

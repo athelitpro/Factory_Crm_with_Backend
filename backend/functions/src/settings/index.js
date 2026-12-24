@@ -25,7 +25,7 @@ const DEFAULT_SETTINGS_BASE = {
   garmentSizes: DEFAULT_GARMENT_SIZES,
 };
 
-export const updateFactorySettings = createCallable('updateFactorySettings', async (request) => {
+export const updateFactorySettings = createCallable('updateFactorySettings', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(
@@ -132,7 +132,7 @@ export const updateFactorySettings = createCallable('updateFactorySettings', asy
   return { updatedAt: now };
 });
 
-export const updateGarmentSizes = createCallable('updateGarmentSizes', async (request) => {
+export const updateGarmentSizes = createCallable('updateGarmentSizes', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(data, ['garmentSizes'], 'updateGarmentSizes');

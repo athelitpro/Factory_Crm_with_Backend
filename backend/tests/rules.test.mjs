@@ -341,7 +341,9 @@ describe('AthleitPRO Security Rules', () => {
       const db = staffCtx('stf-1').firestore();
 
       await assertFails(getDoc(doc(db, 'customers', 'cust-1')));
-      await assertFails(getDoc(doc(db, 'staff', 'stf-1')));
+      await assertSucceeds(getDoc(doc(db, 'staff', 'stf-1')));
+      await assertFails(getDoc(doc(db, 'staff', 'stf-5')));
+      await assertFails(getDocs(collection(db, 'staff')));
       await assertFails(getDoc(doc(db, 'auditLogs', 'aud-101')));
       await assertFails(getDoc(doc(db, 'customerMessages', 'msg-101')));
       await assertFails(getDoc(doc(db, 'customerOrders', 'ORD-2401')));
@@ -390,26 +392,53 @@ describe('AthleitPRO Security Rules', () => {
     });
   });
 
-  describe('Storage rules (images, PDFs, MIME & size limits)', () => {
-    it('allows staff and admin to upload, read, and delete valid images and PDFs', async () => {
+  describe('Storage rules (images, PDFs, MIME & size limits, RBAC)', () => {
+    it('allows staff to read and create new images/PDFs, but denies staff overwrite and deletion', async () => {
       const staffStorage = staffCtx('stf-1').storage();
-      const adminStorage = adminCtx('stf-5').storage();
 
       await assertSucceeds(getBytes(ref(staffStorage, 'orders/ORD-2401/images/img-1.png')));
-      await assertSucceeds(getBytes(ref(adminStorage, 'orders/ORD-2401/documents/doc-1.pdf')));
+      await assertSucceeds(getBytes(ref(staffStorage, 'orders/ORD-2401/documents/doc-1.pdf')));
 
+      // Staff can create new files
       await assertSucceeds(
         uploadBytes(ref(staffStorage, 'orders/ORD-2401/images/front.webp'), new Uint8Array(1024), {
           contentType: 'image/webp',
         })
       );
+
+      // Staff cannot overwrite existing files
+      await assertFails(
+        uploadBytes(ref(staffStorage, 'orders/ORD-2401/images/img-1.png'), new Uint8Array(512), {
+          contentType: 'image/png',
+        })
+      );
+      await assertFails(
+        uploadBytes(ref(staffStorage, 'orders/ORD-2401/documents/doc-1.pdf'), new Uint8Array(512), {
+          contentType: 'application/pdf',
+        })
+      );
+
+      // Staff cannot delete files
+      await assertFails(deleteObject(ref(staffStorage, 'orders/ORD-2401/images/front.webp')));
+      await assertFails(deleteObject(ref(staffStorage, 'orders/ORD-2401/documents/doc-1.pdf')));
+    });
+
+    it('allows admin to read, create, overwrite, and delete valid images and PDFs', async () => {
+      const adminStorage = adminCtx('stf-5').storage();
+
+      await assertSucceeds(getBytes(ref(adminStorage, 'orders/ORD-2401/documents/doc-1.pdf')));
       await assertSucceeds(
         uploadBytes(ref(adminStorage, 'orders/ORD-2401/documents/spec.pdf'), new Uint8Array(2048), {
           contentType: 'application/pdf',
         })
       );
-
-      await assertSucceeds(deleteObject(ref(staffStorage, 'orders/ORD-2401/images/front.webp')));
+      // Admin can overwrite and delete
+      await assertSucceeds(
+        uploadBytes(ref(adminStorage, 'orders/ORD-2401/documents/spec.pdf'), new Uint8Array(1024), {
+          contentType: 'application/pdf',
+        })
+      );
+      await assertSucceeds(deleteObject(ref(adminStorage, 'orders/ORD-2401/documents/spec.pdf')));
     });
 
     it('rejects invalid MIME types, oversized uploads, and unauthorized paths', async () => {

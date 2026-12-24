@@ -60,7 +60,8 @@ async function runSmoke() {
   await callFn('pauseCutting', { orderId: order1.orderId });
   await callFn('resumeCutting', { orderId: order1.orderId });
   await callFn('completeCutting', { orderId: order1.orderId });
-  await callFn('moveOrderStage', { orderId: order1.orderId, targetStageId: 'stg-dispatch' });
+  await signInAsAdmin();
+  await callFn('moveOrderStage', { orderId: order1.orderId, targetStageId: 'stg-despatch', overrideReason: 'Smoke test fast-forward' });
   await callFn('markOrderDispatched', { orderId: order1.orderId });
 
   console.log('4. Customer verifies Phone Auth claim + sends message -> Admin reviews...');

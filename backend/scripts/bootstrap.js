@@ -72,15 +72,19 @@ function parseArgs(argv) {
 }
 
 const DEFAULT_STAGES = [
-  { id: 'stg-order-placed', name: 'Order Placed', description: 'Order specs, sizing & artwork confirmed', orderIndex: 0 },
+  { id: 'stg-order-paper', name: 'Order Paper', description: 'Order specs, sizing & artwork confirmed', orderIndex: 0 },
   { id: 'stg-cutting', name: 'Cutting', description: 'Fabric layup and precision pattern cutting', orderIndex: 1 },
-  { id: 'stg-printing', name: 'Printing', description: 'Sublimation, DTF, or screen printing', orderIndex: 2 },
-  { id: 'stg-fusing', name: 'Fusing', description: 'Heat transfer & interlining fusing', orderIndex: 3 },
-  { id: 'stg-sewing', name: 'Sewing', description: 'Panel assembly & flatlock stitching', orderIndex: 4 },
-  { id: 'stg-finishing', name: 'Finishing', description: 'Thread trimming, labels & QC inspection', orderIndex: 5 },
-  { id: 'stg-pressing', name: 'Pressing', description: 'Steam pressing & wrinkle removal', orderIndex: 6 },
-  { id: 'stg-packaging', name: 'Packaging', description: 'Size sorting, polybagging & barcoding', orderIndex: 7 },
-  { id: 'stg-dispatch', name: 'Dispatch', description: 'Carton sealing & carrier handover', orderIndex: 8 },
+  { id: 'stg-designing', name: 'Designing', description: 'Artwork layout and pattern designing', orderIndex: 2 },
+  { id: 'stg-export', name: 'Export', description: 'Print file preparation and export', orderIndex: 3 },
+  { id: 'stg-printing', name: 'Printing', description: 'Sublimation, DTF, or screen printing', orderIndex: 4 },
+  { id: 'stg-fuzing', name: 'Fuzing', description: 'Heat transfer & interlining fuzing', orderIndex: 5 },
+  { id: 'stg-shorting', name: 'Shorting', description: 'Panel sorting and batch shorting', orderIndex: 6 },
+  { id: 'stg-on-machine', name: 'On Machine', description: 'Stitching and machine assembly', orderIndex: 7 },
+  { id: 'stg-finishing', name: 'Finishing', description: 'Thread trimming, labels & QC inspection', orderIndex: 8 },
+  { id: 'stg-iron', name: 'Iron', description: 'Steam ironing & pressing', orderIndex: 9 },
+  { id: 'stg-packaging', name: 'Packaging', description: 'Size sorting, polybagging & barcoding', orderIndex: 10 },
+  { id: 'stg-ready-for-despatch', name: 'Ready For Despatch', description: 'Packed and staged for carrier pickup', orderIndex: 11 },
+  { id: 'stg-despatch', name: 'Despatch', description: 'Carton sealing & carrier handover', orderIndex: 12 },
 ];
 
 const DEFAULT_GARMENT_SIZES = [
@@ -95,6 +99,7 @@ const DEFAULT_FACTORY_SETTINGS = {
   qualityTargetPercent: 98.5,
   notifyOnStageDelay: true,
   customerPortalPublicTracking: false,
+  workflowVersion: 1,
   garmentSizes: DEFAULT_GARMENT_SIZES,
 };
 
@@ -162,16 +167,27 @@ async function upsertAdminUser(auth, db, { email, password, name }) {
     }
   }
 
-  // Reuse existing staff doc linked to uid/email if present, else use deterministic stf-admin-1 or stf-<uid>
+  // Reuse existing staff doc linked to uid/email if present, failing visibly on conflicts
   const existingByUid = await db.collection('staff').where('uid', '==', userRecord.uid).limit(1).get();
-  const existingByEmail = existingByUid.empty
-    ? await db.collection('staff').where('email', '==', cleanEmail).limit(1).get()
-    : existingByUid;
+  const existingByEmail = await db.collection('staff').where('email', '==', cleanEmail).limit(1).get();
+
+  if (!existingByUid.empty && existingByUid.docs[0].data()?.email !== cleanEmail) {
+    throw new Error(
+      `Conflict: Auth UID ${userRecord.uid} is already linked to staff doc ${existingByUid.docs[0].id} with a different email (${existingByUid.docs[0].data()?.email}).`
+    );
+  }
+  if (!existingByEmail.empty && existingByEmail.docs[0].data()?.uid && existingByEmail.docs[0].data()?.uid !== userRecord.uid) {
+    throw new Error(
+      `Conflict: Staff doc ${existingByEmail.docs[0].id} for ${cleanEmail} is already linked to a different Auth UID (${existingByEmail.docs[0].data()?.uid}).`
+    );
+  }
+
+  const matchedSnap = !existingByUid.empty ? existingByUid : existingByEmail;
 
   let staffId;
-  if (!existingByEmail.empty) {
-    staffId = existingByEmail.docs[0].id;
-    await existingByEmail.docs[0].ref.set(
+  if (!matchedSnap.empty) {
+    staffId = matchedSnap.docs[0].id;
+    await matchedSnap.docs[0].ref.set(
       {
         uid: userRecord.uid,
         name: cleanName,
@@ -330,8 +346,10 @@ async function seedDemoEmulatorData(auth, db) {
     items: [{ sku: 'AP-TRK-01', name: 'Tracks (4-Way Stretch)', productType: 'Tracks', qty: 300, sizeGrid: null, specs: '' }],
     totalQty: 300,
     stageId: 'stg-cutting',
+    currentStageStatus: 'in_progress',
+    workflowVersion: 1,
     stageHistory: [
-      { stageId: 'stg-order-placed', stageName: 'Order Placed', status: 'Completed', completedAt: '2026-11-29T09:00:00.000Z' },
+      { stageId: 'stg-order-paper', stageName: 'Order Paper', status: 'Completed', completedAt: '2026-11-29T09:00:00.000Z' },
     ],
     cuttingTableId: 'tbl-02',
     cuttingStatus: 'In Progress',
@@ -429,8 +447,8 @@ async function seedDemoEmulatorData(auth, db) {
     internalNotes: '',
     dispatchedByStaffId: 'stf-1',
     stageHistory: [
-      { stageId: 'stg-order-placed', stageName: 'Order Placed', status: 'Completed', completedAt: '2026-12-08T09:30:00.000Z' },
-      { stageId: 'stg-dispatch', stageName: 'Dispatch', status: 'Completed', completedAt: '2026-12-16T16:15:00.000Z' },
+      { stageId: 'stg-order-paper', stageName: 'Order Paper', status: 'Completed', completedAt: '2026-12-08T09:30:00.000Z' },
+      { stageId: 'stg-despatch', stageName: 'Despatch', status: 'Completed', completedAt: '2026-12-16T16:15:00.000Z' },
     ],
   };
 
@@ -447,7 +465,8 @@ async function seedDemoEmulatorData(auth, db) {
       dueDate: demoArchived.dueDate,
       createdAt: demoArchived.createdAt,
       updatedAt: demoArchived.dispatchedAt,
-      stageId: 'stg-dispatch',
+      stageId: 'stg-despatch',
+      currentStageStatus: 'completed',
       stageHistory: demoArchived.stageHistory.map(({ stageId, stageName, completedAt }) => ({
         stageId,
         stageName,

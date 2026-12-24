@@ -4,16 +4,32 @@
  */
 
 export const DEFAULT_STAGES = [
-  { id: 'stg-order-placed', name: 'Order Placed', description: 'Order specs, sizing & artwork confirmed', orderIndex: 0 },
+  { id: 'stg-order-paper', name: 'Order Paper', description: 'Order specs, sizing & artwork confirmed', orderIndex: 0 },
   { id: 'stg-cutting', name: 'Cutting', description: 'Fabric layup and precision pattern cutting', orderIndex: 1 },
-  { id: 'stg-printing', name: 'Printing', description: 'Sublimation, DTF, or screen printing', orderIndex: 2 },
-  { id: 'stg-fusing', name: 'Fusing', description: 'Heat transfer & interlining fusing', orderIndex: 3 },
-  { id: 'stg-sewing', name: 'Sewing', description: 'Panel assembly & flatlock stitching', orderIndex: 4 },
-  { id: 'stg-finishing', name: 'Finishing', description: 'Thread trimming, labels & QC inspection', orderIndex: 5 },
-  { id: 'stg-pressing', name: 'Pressing', description: 'Steam pressing & wrinkle removal', orderIndex: 6 },
-  { id: 'stg-packaging', name: 'Packaging', description: 'Size sorting, polybagging & barcoding', orderIndex: 7 },
-  { id: 'stg-dispatch', name: 'Dispatch', description: 'Carton sealing & carrier handover', orderIndex: 8 },
+  { id: 'stg-designing', name: 'Designing', description: 'Artwork layout and pattern designing', orderIndex: 2 },
+  { id: 'stg-export', name: 'Export', description: 'Print file preparation and export', orderIndex: 3 },
+  { id: 'stg-printing', name: 'Printing', description: 'Sublimation, DTF, or screen printing', orderIndex: 4 },
+  { id: 'stg-fuzing', name: 'Fuzing', description: 'Heat transfer & interlining fuzing', orderIndex: 5 },
+  { id: 'stg-shorting', name: 'Shorting', description: 'Panel sorting and batch shorting', orderIndex: 6 },
+  { id: 'stg-on-machine', name: 'On Machine', description: 'Stitching and machine assembly', orderIndex: 7 },
+  { id: 'stg-finishing', name: 'Finishing', description: 'Thread trimming, labels & QC inspection', orderIndex: 8 },
+  { id: 'stg-iron', name: 'Iron', description: 'Steam ironing & pressing', orderIndex: 9 },
+  { id: 'stg-packaging', name: 'Packaging', description: 'Size sorting, polybagging & barcoding', orderIndex: 10 },
+  { id: 'stg-ready-for-despatch', name: 'Ready For Despatch', description: 'Packed and staged for carrier pickup', orderIndex: 11 },
+  { id: 'stg-despatch', name: 'Despatch', description: 'Carton sealing & carrier handover', orderIndex: 12 },
 ];
+
+export const STAGE_STATUSES = {
+  PENDING: 'pending',
+  IN_PROGRESS: 'in_progress',
+  COMPLETED: 'completed',
+};
+
+export const STAGE_STATUS_LABELS = {
+  pending: 'Pending',
+  in_progress: 'In Progress',
+  completed: 'Completed',
+};
 
 export const PRODUCT_TYPES = ['T-shirt', 'Tracks', 'Shorts', 'Jacket'];
 
@@ -76,6 +92,64 @@ export const STAFF_SHIFTS = [
 export const STAFF_STATUSES = ['Active', 'On Leave', 'Off Shift'];
 
 export const AUTH_ROLES = ['admin', 'staff'];
+
+export const STAFF_MODULES = [
+  { id: 'overview', label: 'Overview Dashboard' },
+  { id: 'orders', label: 'Orders Directory' },
+  { id: 'new-order', label: 'Create New Order' },
+  { id: 'production', label: 'Production Board' },
+  { id: 'collection-line', label: 'Cutting Queue' },
+  { id: 'cutting-tables', label: 'Cutting Tables' },
+  { id: 'order-history', label: 'Order History & Dispatch' },
+  { id: 'reports', label: 'Reports' },
+];
+
+export const DEFAULT_STAFF_MODULES = [
+  'overview',
+  'orders',
+  'new-order',
+  'production',
+  'collection-line',
+  'cutting-tables',
+  'order-history',
+  'reports',
+];
+
+export const STAFF_PERMISSIONS = [
+  { id: 'orders.view', label: 'View Orders', group: 'Orders' },
+  { id: 'orders.create', label: 'Create Orders', group: 'Orders' },
+  { id: 'orders.edit', label: 'Edit Order Notes & Media', group: 'Orders' },
+  { id: 'production.view', label: 'View Production Board', group: 'Production' },
+  { id: 'production.advance', label: 'Advance Production Stage', group: 'Production' },
+  { id: 'production.reverse', label: 'Reverse Production Stage', group: 'Production' },
+  { id: 'production.override', label: 'Edit Order Deadlines & Assignments', group: 'Production' },
+  { id: 'cutting.view', label: 'View Cutting Queue & Tables', group: 'Cutting' },
+  { id: 'cutting.assign', label: 'Assign & Reassign Tables', group: 'Cutting' },
+  { id: 'cutting.start', label: 'Start Cutting', group: 'Cutting' },
+  { id: 'cutting.pause', label: 'Pause Cutting', group: 'Cutting' },
+  { id: 'cutting.resume', label: 'Resume Cutting', group: 'Cutting' },
+  { id: 'cutting.complete', label: 'Complete Cutting', group: 'Cutting' },
+  { id: 'dispatch.view', label: 'View Dispatch & History', group: 'Dispatch' },
+  { id: 'dispatch.complete', label: 'Mark Orders Dispatched', group: 'Dispatch' },
+  { id: 'reports.view', label: 'View Reports', group: 'Reports' },
+];
+
+export const DEFAULT_STAFF_PERMISSIONS = [
+  'orders.view',
+  'orders.create',
+  'orders.edit',
+  'production.view',
+  'production.advance',
+  'cutting.view',
+  'cutting.assign',
+  'cutting.start',
+  'cutting.pause',
+  'cutting.resume',
+  'cutting.complete',
+  'dispatch.view',
+  'dispatch.complete',
+  'reports.view',
+];
 
 export const MEDIA_LIMITS = {
   IMAGE_MAX_BYTES: 5 * 1024 * 1024,
