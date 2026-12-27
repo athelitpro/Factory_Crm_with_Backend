@@ -6,6 +6,9 @@ import {
   CheckCircle2,
   Loader2,
   ShieldCheck,
+  Package,
+  Layers,
+  MessageSquare,
 } from 'lucide-react';
 import {
   formatIndianPhoneDisplay,
@@ -195,9 +198,11 @@ export function CustomerLoginPage({ initialError = '', onClearError }) {
   return (
     <div className="cp-login-root">
       <div className="cp-login-card">
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div className="cp-login-hero">
           <BrandLogo variant="horizontal" size="sm" />
-          <h1 className="cp-login-title">Customer Order Portal</h1>
+          <h1 className="cp-login-title">
+            Customer Order <span className="cp-login-title__accent">Portal</span>
+          </h1>
           <p className="cp-login-sub">
             Track your live production progress using your registered Indian mobile number.
           </p>
@@ -352,6 +357,21 @@ export function CustomerLoginPage({ initialError = '', onClearError }) {
             )}
           </form>
         )}
+
+        <div className="cp-login-features" aria-label="Portal features">
+          <div className="cp-login-feature">
+            <Package size={15} />
+            <span>Track Orders</span>
+          </div>
+          <div className="cp-login-feature">
+            <Layers size={15} />
+            <span>Production Updates</span>
+          </div>
+          <div className="cp-login-feature">
+            <MessageSquare size={15} />
+            <span>Direct Support</span>
+          </div>
+        </div>
       </div>
     </div>
   );

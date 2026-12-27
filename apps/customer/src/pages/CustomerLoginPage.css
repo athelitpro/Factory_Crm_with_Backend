@@ -1,40 +1,111 @@
 .cp-login-root {
+  position: relative;
+  overflow: hidden;
   min-height: 100dvh;
-  background: radial-gradient(circle at 80% 10%, rgba(27, 77, 255, 0.08), transparent 45%),
-    linear-gradient(165deg, #ffffff 0%, #f3f7fe 55%, #e9f0fc 100%);
+  background: linear-gradient(155deg, #f8fbff 0%, #eff4fe 55%, #e6eeff 100%);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: clamp(14px, 4vw, 24px);
+  padding: clamp(14px, 4vw, 28px);
+}
+
+.cp-login-root::before,
+.cp-login-root::after {
+  content: '';
+  position: fixed;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.cp-login-root::before {
+  width: min(72vw, 760px);
+  height: min(72vw, 760px);
+  top: -32%;
+  left: -18%;
+  background: radial-gradient(circle, rgba(27, 77, 255, 0.12) 0%, rgba(27, 77, 255, 0.03) 60%, transparent 75%);
+}
+
+.cp-login-root::after {
+  width: min(76vw, 820px);
+  height: min(76vw, 820px);
+  bottom: -36%;
+  right: -18%;
+  background: radial-gradient(circle, rgba(11, 94, 215, 0.14) 0%, rgba(0, 178, 255, 0.04) 60%, transparent 76%);
 }
 
 .cp-login-card {
+  position: relative;
+  z-index: 1;
   width: 100%;
-  max-width: 440px;
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(16px);
-  border: 1px solid var(--color-border);
-  border-radius: clamp(18px, 4vw, 24px);
-  padding: clamp(20px, 5vw, 30px);
-  box-shadow: var(--shadow-elevated);
+  max-width: 460px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  border-radius: clamp(20px, 4vw, 26px);
+  padding: clamp(24px, 5vw, 34px) clamp(20px, 5vw, 32px) clamp(20px, 4vw, 26px);
+  box-shadow: 0 24px 56px -18px rgba(11, 22, 44, 0.12), 0 4px 16px -4px rgba(27, 77, 255, 0.06);
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
+}
+
+.cp-login-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
 }
 
 .cp-login-title {
   margin: 6px 0 0;
-  font-size: clamp(20px, 5vw, 24px);
+  font-size: clamp(22px, 5.2vw, 27px);
   font-weight: 800;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
   color: var(--color-ink-primary);
+}
+
+.cp-login-title__accent {
+  color: var(--color-blue-primary);
 }
 
 .cp-login-sub {
   margin: 0;
+  max-width: 340px;
   font-size: clamp(13px, 3.4vw, 14px);
   color: var(--color-ink-muted);
   line-height: 1.5;
+}
+
+.cp-login-features {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: center;
+  border-top: 1px solid var(--color-border);
+  padding-top: 16px;
+  margin-top: 4px;
+}
+
+.cp-login-feature {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: clamp(11px, 2.8vw, 12px);
+  font-weight: 600;
+  color: var(--color-ink-secondary);
+  padding: 0 6px;
+  text-align: center;
+}
+
+.cp-login-feature + .cp-login-feature {
+  border-left: 1px solid var(--color-border);
+}
+
+.cp-login-feature svg {
+  color: var(--color-blue-primary);
+  flex-shrink: 0;
 }
 
 /* +91 Fixed Prefix Phone Input */
