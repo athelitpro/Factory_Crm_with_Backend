@@ -98,6 +98,7 @@ export function CustomerLoginPage({ initialError = '', onClearError }) {
       setResendCooldown(RESEND_COOLDOWN_SECONDS);
     } catch (err) {
       setOtpDeliveryState('error');
+      setOtpSent(false);
       setError(err?.message || 'Unable to send verification code. Please try again.');
     }
   };
@@ -248,7 +249,7 @@ export function CustomerLoginPage({ initialError = '', onClearError }) {
           </form>
         ) : (
           <form onSubmit={handleVerifyOtp} className="cp-login-form">
-            {!isVerified && (
+            {!isVerified && (isSending || otpDeliveryState === 'sent') && (
               <div
                 className={`cp-status-pill ${
                   isSending ? 'cp-status-pill--sending' : 'cp-status-pill--sent'
