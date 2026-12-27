@@ -214,24 +214,6 @@ export function AppShell({
             </div>
 
             <div className="app-topbar__right">
-              {showSearch && (
-                <div className="topbar-search-pill">
-                  <span className="topbar-search-pill__icon" aria-hidden="true">
-                    <Search size={15} />
-                  </span>
-                  <input
-                    ref={searchInputRef}
-                    id="global-search"
-                    type="text"
-                    className="topbar-search-pill__input"
-                    placeholder="Search party name, order no., or phone..."
-                    value={searchQuery}
-                    onChange={(e) => onSearchChange(e.target.value)}
-                  />
-                  <span className="topbar-search-pill__kbd">Ctrl K</span>
-                </div>
-              )}
-
               {showMessagesButton && (
                 <button
                   type="button"

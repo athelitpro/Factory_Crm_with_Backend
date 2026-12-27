@@ -219,28 +219,29 @@ export function OverviewView({
           </button>
         </div>
 
-        <div className="ov-flow-card">
-          <div className="ov-flow-row">
+        <div className="ov-flow-card ov-flow-card--expanded">
+          <div className="ov-flow-grid">
             {stageCounts.map((stage, idx) => (
-              <React.Fragment key={stage.id}>
-                <button
-                  type="button"
-                  className="ov-flow-item"
-                  onClick={() => onNavigate('production')}
-                >
-                  <div className="ov-flow-item__head">
-                    <span className="flow-node__num">{idx + 1}</span>
-                    <span>{stage.name}</span>
-                  </div>
-                  <div className="ov-flow-item__count">
-                    {stage.count}
-                    <span>{stage.count === 1 ? 'order' : 'orders'}</span>
-                  </div>
-                </button>
-                {idx < stageCounts.length - 1 && (
-                  <ArrowRight size={14} className="flow-arrow" aria-hidden="true" />
-                )}
-              </React.Fragment>
+              <button
+                key={stage.id}
+                type="button"
+                className={`ov-flow-stage-card ${
+                  stage.count > 0 ? 'ov-flow-stage-card--active' : ''
+                }`}
+                onClick={() => onNavigate('production')}
+              >
+                <div className="ov-flow-stage-card__top">
+                  <span className="flow-node__num">{idx + 1}</span>
+                  <span className="ov-flow-stage-card__name">{stage.name}</span>
+                  {idx < stageCounts.length - 1 && (
+                    <ArrowRight size={13} className="ov-flow-stage-card__arrow" aria-hidden="true" />
+                  )}
+                </div>
+                <div className="ov-flow-stage-card__count">
+                  <strong>{stage.count}</strong>
+                  <span>{stage.count === 1 ? 'order' : 'orders'}</span>
+                </div>
+              </button>
             ))}
           </div>
 
@@ -367,177 +368,6 @@ export function OverviewView({
           </div>
         </div>
       </div>
-
-      {/* Visual Row 2: Stage Column Chart + Top Customers + Team */}
-      <div className="ov-visual-3col">
-        <div>
-          <div className="ov-section-head">
-            <span className="ov-section-label">Orders by Stage</span>
-            {isAdmin && (
-              <button type="button" className="ov-section-link" onClick={() => onNavigate('reports')}>
-                <span>Reports</span>
-                <ArrowRight size={13} />
-              </button>
-            )}
-          </div>
-          <div className="ov-card">
-            <div className="ov-vchart">
-              {stageCounts.map((s) => {
-                const hPct = s.count === 0 ? 6 : Math.max(16, Math.round((s.count / maxStageCount) * 100));
-                return (
-                  <div key={s.id} className="ov-vbar-col" title={`${s.name}: ${s.count} orders`}>
-                    <div className="ov-vbar-track">
-                      <div
-                        className="ov-vbar-fill"
-                        style={{
-                          height: `${hPct}%`,
-                          backgroundColor: s.count === 0 ? '#dbeafe' : s.color,
-                        }}
-                      />
-                    </div>
-                    <span className="ov-vbar-label">{s.name.slice(0, 5)}</span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-
-        <div>
-          <div className="ov-section-head">
-            <span className="ov-section-label">Top Customers</span>
-            {isAdmin && (
-              <button type="button" className="ov-section-link" onClick={() => onNavigate('customers')}>
-                <span>Customers</span>
-                <ArrowRight size={13} />
-              </button>
-            )}
-          </div>
-          <div className="ov-card">
-            {customerSummary.length === 0 ? (
-              <div className="ui-empty" style={{ padding: '20px 10px' }}>
-                <div className="ui-empty__title">
-                  {isAdmin ? 'No customer orders yet' : 'Admin visibility only'}
-                </div>
-              </div>
-            ) : (
-              customerSummary.map((c) => (
-                <div key={c.id} className="bar-row">
-                  <div className="bar-row__label">
-                    <span>{c.name}</span>
-                    <strong>
-                      {c.orderCount} {c.orderCount === 1 ? 'order' : 'orders'}
-                    </strong>
-                  </div>
-                  <div className="bar-row__track">
-                    <div
-                      className="bar-row__fill"
-                      style={{ width: `${Math.round((c.orderCount / maxCustOrders) * 100)}%` }}
-                    />
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-
-        <div>
-          <div className="ov-section-head">
-            <span className="ov-section-label">Floor Team</span>
-            {isAdmin && (
-              <button type="button" className="ov-section-link" onClick={() => onNavigate('staff')}>
-                <span>Staff</span>
-                <ArrowRight size={13} />
-              </button>
-            )}
-          </div>
-          <div className="ov-card">
-            {staffList.length === 0 ? (
-              <div className="ui-empty" style={{ padding: '20px 10px' }}>
-                <div className="ui-empty__title">
-                  {isAdmin ? 'No staff members yet' : 'Admin visibility only'}
-                </div>
-              </div>
-            ) : (
-              staffList.slice(0, 4).map((stf) => {
-                const count = orders.filter((o) => o.assignedStaffId === stf.id).length;
-                const init = stf.name
-                  .split(' ')
-                  .map((p) => p[0])
-                  .join('')
-                  .slice(0, 2)
-                  .toUpperCase();
-                return (
-                  <div
-                    key={stf.id}
-                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                      <span className="ov-avatar-tile" style={{ width: 32, height: 32, borderRadius: 99, fontSize: 11 }}>
-                        {init}
-                      </span>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontWeight: 600, fontSize: 13 }}>{stf.name}</div>
-                        <div style={{ fontSize: 11.5, color: 'var(--color-ink-muted)' }}>{stf.department}</div>
-                      </div>
-                    </div>
-                    <Badge tone={count > 0 ? 'blue' : 'neutral'}>{count} orders</Badge>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Live Activity Feed */}
-      {activityLog.length > 0 && (
-        <div>
-          <div className="ov-section-head">
-            <span className="ov-section-label">Live Activity</span>
-          </div>
-          <div className="ov-card" style={{ gap: 10 }}>
-            {activityLog.slice(0, 5).map((item) => {
-              const linkedOrder = item.entityId
-                ? orders.find((o) => o.id === item.entityId)
-                : null;
-              const timeStr = new Date(item.timestamp).toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-              });
-              return (
-                <div
-                  key={item.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                    padding: '6px 0',
-                    borderBottom: '1px solid var(--color-border)',
-                  }}
-                >
-                  <div style={{ fontSize: 13, color: 'var(--color-ink-primary)' }}>
-                    <strong>{item.actor}</strong> · {item.message}
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
-                    {linkedOrder && (
-                      <button
-                        type="button"
-                        className="ov-section-link"
-                        onClick={() => onSelectOrder(linkedOrder)}
-                      >
-                        View {linkedOrder.customerName} ({linkedOrder.id})
-                      </button>
-                    )}
-                    <span style={{ fontSize: 11.5, color: 'var(--color-ink-muted)' }}>{timeStr}</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

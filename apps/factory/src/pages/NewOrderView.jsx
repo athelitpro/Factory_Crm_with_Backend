@@ -635,32 +635,13 @@ export function NewOrderView({
                       onChange={(e) => setCustomerEmail(e.target.value)}
                     />
                   </div>
-                  <div className="form-grid-2">
-                    <Input
-                      id="no-party-city"
-                      label="City (optional)"
-                      placeholder="Mumbai, MH"
-                      value={customerCity}
-                      onChange={(e) => setCustomerCity(e.target.value)}
-                    />
-                    <div className="ui-field">
-                      <label className="ui-field__label" htmlFor="no-party-segment">
-                        Customer Segment
-                      </label>
-                      <select
-                        id="no-party-segment"
-                        className="ui-input ui-select"
-                        value={customerSegment}
-                        onChange={(e) => setCustomerSegment(e.target.value)}
-                      >
-                        {CUSTOMER_SEGMENTS.map((seg) => (
-                          <option key={seg} value={seg}>
-                            {seg}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
+                  <Input
+                    id="no-party-city"
+                    label="City (optional)"
+                    placeholder="Mumbai, MH"
+                    value={customerCity}
+                    onChange={(e) => setCustomerCity(e.target.value)}
+                  />
                 </>
               )}
 
