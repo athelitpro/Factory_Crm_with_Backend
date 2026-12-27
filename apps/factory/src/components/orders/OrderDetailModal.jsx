@@ -163,17 +163,29 @@ export function OrderDetailModal({
     e.target.value = '';
     if (files.length === 0) return;
 
-    setModalError('');
+    const currentCount = displayImages.length;
+    const remainingSlots = 3 - currentCount;
+    if (remainingSlots <= 0) {
+      setModalError('Maximum 3 design images allowed per order.');
+      return;
+    }
+
+    const chosen = files.slice(0, remainingSlots);
+    setModalError(
+      files.length > remainingSlots
+        ? 'Maximum 3 design images allowed per order. Extra files were skipped.'
+        : ''
+    );
     setUploadingMedia(true);
     try {
       const uploaded = [];
-      for (let i = 0; i < files.length; i += 1) {
-        const file = files[i];
+      for (let i = 0; i < chosen.length; i += 1) {
+        const file = chosen[i];
         const validationErr = validateMediaFile(file, 'image');
         if (validationErr) {
           throw new Error(validationErr);
         }
-        setUploadProgressText(`Uploading image ${i + 1}/${files.length}...`);
+        setUploadProgressText(`Uploading image ${i + 1}/${chosen.length}...`);
         const meta = await uploadOrderImage(order.id, file, (pct) => {
           setUploadProgressText(`Uploading "${file.name}" (${pct}%)...`);
         });
@@ -181,7 +193,7 @@ export function OrderDetailModal({
       }
 
       setOrderImages((prev) => {
-        const next = [...prev, ...uploaded];
+        const next = [...prev, ...uploaded].slice(0, 3);
         if (!designImage && next[0]?.url) {
           setDesignImage(next[0].url);
           setDesignImageName(next[0].label);
@@ -798,7 +810,9 @@ export function OrderDetailModal({
                 </thead>
                 <tbody>
                   <tr>
-                    <td className="size-matrix__row-label">HALF</td>
+                    <td className="size-matrix__row-label">
+                      {['Tracks', 'Shorts'].includes(order.productType) ? 'WAIST' : 'HALF'}
+                    </td>
                     {garmentSizes.map((sz) => (
                       <td key={sz}>
                         {editingQty ? (
@@ -809,7 +823,7 @@ export function OrderDetailModal({
                             value={sizeGrid.half?.[sz] || ''}
                             placeholder="0"
                             onChange={(e) => updateSizeCell('half', sz, e.target.value)}
-                            aria-label={`Half sleeve size ${sz}`}
+                            aria-label={`${['Tracks', 'Shorts'].includes(order.productType) ? 'Waist' : 'Half sleeve'} size ${sz}`}
                           />
                         ) : (
                           sizeGrid.half?.[sz] || ''
@@ -821,7 +835,9 @@ export function OrderDetailModal({
                     </td>
                   </tr>
                   <tr>
-                    <td className="size-matrix__row-label">FULL</td>
+                    <td className="size-matrix__row-label">
+                      {['Tracks', 'Shorts'].includes(order.productType) ? 'T-SHIRT' : 'FULL'}
+                    </td>
                     {garmentSizes.map((sz) => (
                       <td key={sz}>
                         {editingQty ? (
@@ -832,7 +848,7 @@ export function OrderDetailModal({
                             value={sizeGrid.full?.[sz] || ''}
                             placeholder="0"
                             onChange={(e) => updateSizeCell('full', sz, e.target.value)}
-                            aria-label={`Full sleeve size ${sz}`}
+                            aria-label={`${['Tracks', 'Shorts'].includes(order.productType) ? 'T-Shirt' : 'Full sleeve'} size ${sz}`}
                           />
                         ) : (
                           sizeGrid.full?.[sz] || ''
@@ -855,8 +871,8 @@ export function OrderDetailModal({
             </div>
           </div>
 
-          {/* Images & PDF Documents */}
-          <div className="form-grid-2">
+          {/* Design Images (up to 3, no PDF uploads) */}
+          <div>
             <div className="ui-field">
               <span className="ui-field__label">Order Images ({orderImages.length})</span>
               {orderImages.length > 0 && (
@@ -915,131 +931,42 @@ export function OrderDetailModal({
                   ))}
                 </div>
               )}
-              <label
-                htmlFor="od-design-upload"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 8,
-                  padding: '10px 12px',
-                  borderRadius: 12,
-                  border: '1.5px dashed var(--color-border-strong)',
-                  backgroundColor: 'var(--color-bg-muted)',
-                  color: 'var(--color-ink-secondary)',
-                  fontSize: 12.5,
-                  fontWeight: 500,
-                  cursor: isBusy ? 'not-allowed' : 'pointer',
-                  opacity: isBusy ? 0.6 : 1,
-                }}
-              >
-                <Upload size={14} color="var(--color-blue-primary)" />
-                <span>{uploadingMedia ? 'Uploading...' : 'Upload images (max 5 MB)'}</span>
-                <input
-                  id="od-design-upload"
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  multiple
-                  disabled={isBusy}
-                  className="sr-only"
-                  onChange={handleDesignUpload}
-                />
-              </label>
-            </div>
-
-            <div className="ui-field">
-              <span className="ui-field__label">PDF Documents ({orderDocuments.length})</span>
-              {orderDocuments.length > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 }}>
-                  {orderDocuments.map((doc) => {
-                    const name = typeof doc === 'string' ? doc : doc.fileName;
-                    const key = typeof doc === 'string' ? doc : doc.documentId;
-                    const fileUrl =
-                      typeof doc === 'string'
-                        ? null
-                        : safeMediaUrl(doc.url || doc.dataUrl, { allowBlob: true });
-                    return (
-                      <div
-                        key={key}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                          padding: '8px 10px',
-                          borderRadius: 10,
-                          border: '1px solid var(--color-border)',
-                          backgroundColor: 'var(--color-bg-surface)',
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                          <FileText size={15} color="var(--color-blue-primary)" />
-                          {fileUrl ? (
-                            <a
-                              href={fileUrl}
-                              download={name}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              style={{
-                                fontSize: 12.5,
-                                fontWeight: 600,
-                                color: 'var(--color-blue-primary)',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                                textDecoration: 'none',
-                              }}
-                            >
-                              {name}
-                            </a>
-                          ) : (
-                            <span style={{ fontSize: 12.5, fontWeight: 600 }}>{name}</span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          className="ui-icon-btn"
-                          disabled={isBusy}
-                          onClick={() => handleRemoveDocument(doc)}
-                          aria-label={`Remove ${name}`}
-                        >
-                          <X size={14} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
+              {displayImages.length < 3 && (
+                <label
+                  htmlFor="od-design-upload"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    padding: '10px 12px',
+                    borderRadius: 12,
+                    border: '1.5px dashed var(--color-border-strong)',
+                    backgroundColor: 'var(--color-bg-muted)',
+                    color: 'var(--color-ink-secondary)',
+                    fontSize: 12.5,
+                    fontWeight: 500,
+                    cursor: isBusy ? 'not-allowed' : 'pointer',
+                    opacity: isBusy ? 0.6 : 1,
+                  }}
+                >
+                  <Upload size={14} color="var(--color-blue-primary)" />
+                  <span>
+                    {uploadingMedia
+                      ? 'Uploading...'
+                      : `Upload images (${displayImages.length}/3 max · PNG, JPG, WebP · max 5 MB)`}
+                  </span>
+                  <input
+                    id="od-design-upload"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    multiple
+                    disabled={isBusy}
+                    className="sr-only"
+                    onChange={handleDesignUpload}
+                  />
+                </label>
               )}
-              <label
-                htmlFor="od-pdf-upload"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 8,
-                  padding: '10px 12px',
-                  borderRadius: 12,
-                  border: '1.5px dashed var(--color-border-strong)',
-                  backgroundColor: 'var(--color-bg-muted)',
-                  color: 'var(--color-ink-secondary)',
-                  fontSize: 12.5,
-                  fontWeight: 500,
-                  cursor: isBusy ? 'not-allowed' : 'pointer',
-                  opacity: isBusy ? 0.6 : 1,
-                }}
-              >
-                <FileText size={14} color="var(--color-blue-primary)" />
-                <span>{uploadingMedia ? 'Uploading...' : 'Upload PDF documents (max 10 MB)'}</span>
-                <input
-                  id="od-pdf-upload"
-                  type="file"
-                  accept="application/pdf,.pdf"
-                  multiple
-                  disabled={isBusy}
-                  className="sr-only"
-                  onChange={handlePdfUpload}
-                />
-              </label>
             </div>
           </div>
 

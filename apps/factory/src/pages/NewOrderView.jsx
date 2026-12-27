@@ -71,17 +71,13 @@ export function NewOrderView({
     Jacket: { half: {}, full: {} },
   });
 
-  const [pendingImageFile, setPendingImageFile] = useState(null);
-  const [previewImageUrl, setPreviewImageUrl] = useState('');
-  const [designImageName, setDesignImageName] = useState('');
+  const [pendingImages, setPendingImages] = useState([]); // [{ id, file, previewUrl, name }]
   const [uploadProgress, setUploadProgress] = useState(0);
 
-  const [internalNotes, setInternalNotes] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const numbersDirtyRef = useRef(false);
-  const previewUrlRef = useRef('');
   const submitIdempotencyKeyRef = useRef(null);
 
   const loadPreviewNumbers = async (force = false) => {
@@ -208,15 +204,22 @@ export function NewOrderView({
     }));
   };
 
-  const clearSelectedImage = () => {
-    if (previewUrlRef.current) {
-      URL.revokeObjectURL(previewUrlRef.current);
-      previewUrlRef.current = '';
-    }
-    setPendingImageFile(null);
-    setPreviewImageUrl('');
-    setDesignImageName('');
+  const clearSelectedImages = () => {
+    setPendingImages((prev) => {
+      prev.forEach((item) => {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      });
+      return [];
+    });
     setUploadProgress(0);
+  };
+
+  const removeSelectedImage = (id) => {
+    setPendingImages((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((item) => item.id !== id);
+    });
   };
 
   const handleClear = () => {
@@ -243,29 +246,44 @@ export function NewOrderView({
       Shorts: { half: {}, full: {} },
       Jacket: { half: {}, full: {} },
     });
-    clearSelectedImage();
-    setInternalNotes('');
+    clearSelectedImages();
     setError('');
   };
 
   const handleDesignUpload = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const validationErr = validateMediaFile(file, 'image');
-    if (validationErr) {
-      setError(validationErr);
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    const remainingSlots = 3 - pendingImages.length;
+    if (remainingSlots <= 0) {
+      setError('You can upload at most 3 design images per order.');
       e.target.value = '';
       return;
     }
-    setError('');
-    if (previewUrlRef.current) {
-      URL.revokeObjectURL(previewUrlRef.current);
+
+    const chosen = files.slice(0, remainingSlots);
+    const nextItems = [];
+    for (const file of chosen) {
+      const validationErr = validateMediaFile(file, 'image');
+      if (validationErr) {
+        setError(validationErr);
+        e.target.value = '';
+        return;
+      }
+      nextItems.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+        name: file.name,
+      });
     }
-    const objUrl = URL.createObjectURL(file);
-    previewUrlRef.current = objUrl;
-    setPendingImageFile(file);
-    setPreviewImageUrl(objUrl);
-    setDesignImageName(file.name);
+
+    setError(
+      files.length > remainingSlots
+        ? 'Maximum 3 design images allowed per order. Extra files were skipped.'
+        : ''
+    );
+    setPendingImages((prev) => [...prev, ...nextItems]);
     e.target.value = '';
   };
 
@@ -340,14 +358,20 @@ export function NewOrderView({
 
     try {
       const attemptCreate = async (targetOrdNo, targetBillNo, idemKey, { autoAllocate = false } = {}) => {
-        let uploadedMeta = null;
-        if (pendingImageFile) {
-          uploadedMeta = await uploadOrderImage(targetOrdNo, pendingImageFile, setUploadProgress);
+        const uploadedMetas = [];
+        if (pendingImages.length > 0) {
+          for (let i = 0; i < pendingImages.length; i += 1) {
+            const meta = await uploadOrderImage(targetOrdNo, pendingImages[i].file, (pct) => {
+              const overall = Math.round(((i + pct / 100) / pendingImages.length) * 100);
+              setUploadProgress(overall);
+            });
+            uploadedMetas.push(meta);
+          }
         }
 
         const payload = {
           idempotencyKey: idemKey,
-          ...(autoAllocate && !uploadedMeta
+          ...(autoAllocate && uploadedMetas.length === 0
             ? {}
             : {
                 orderNumber: targetOrdNo,
@@ -380,13 +404,13 @@ export function NewOrderView({
             qty: g.grandTotal,
           })),
           items,
-          internalNotes: internalNotes.trim(),
-          ...(uploadedMeta
+          internalNotes: '',
+          ...(uploadedMetas.length > 0
             ? {
-                designImage: uploadedMeta.url,
-                designImageName: uploadedMeta.label,
-                designImageMeta: uploadedMeta,
-                images: [uploadedMeta],
+                designImage: uploadedMetas[0].url,
+                designImageName: uploadedMetas[0].label,
+                designImageMeta: uploadedMetas[0],
+                images: uploadedMetas,
               }
             : {}),
         };
@@ -755,7 +779,12 @@ export function NewOrderView({
                 </div>
               </div>
 
-              {garmentBreakdowns.map((garment) => (
+              {garmentBreakdowns.map((garment) => {
+                const isBottomWear =
+                  garment.productType === 'Tracks' || garment.productType === 'Shorts';
+                const row1Label = isBottomWear ? 'WAIST' : 'HALF';
+                const row2Label = isBottomWear ? 'T-SHIRT' : 'FULL';
+                return (
                 <div key={garment.productType} className="ui-field">
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
                     <span className="ui-field__label" style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -779,7 +808,7 @@ export function NewOrderView({
                       </thead>
                       <tbody>
                         <tr>
-                          <td className="size-matrix__row-label">HALF</td>
+                          <td className="size-matrix__row-label">{row1Label}</td>
                           {garmentSizes.map((sz) => (
                             <td key={sz}>
                               <input
@@ -788,7 +817,7 @@ export function NewOrderView({
                                 className="size-matrix__input"
                                 value={garment.sizeGrid.half[sz] ?? ''}
                                 onChange={(e) => handleSizeChange(garment.productType, 'half', sz, e.target.value)}
-                                aria-label={`${garment.productType} half size ${sz}`}
+                                aria-label={`${garment.productType} ${row1Label.toLowerCase()} size ${sz}`}
                               />
                             </td>
                           ))}
@@ -797,7 +826,7 @@ export function NewOrderView({
                           </td>
                         </tr>
                         <tr>
-                          <td className="size-matrix__row-label">FULL</td>
+                          <td className="size-matrix__row-label">{row2Label}</td>
                           {garmentSizes.map((sz) => (
                             <td key={sz}>
                               <input
@@ -806,7 +835,7 @@ export function NewOrderView({
                                 className="size-matrix__input"
                                 value={garment.sizeGrid.full[sz] ?? ''}
                                 onChange={(e) => handleSizeChange(garment.productType, 'full', sz, e.target.value)}
-                                aria-label={`${garment.productType} full size ${sz}`}
+                                aria-label={`${garment.productType} ${row2Label.toLowerCase()} size ${sz}`}
                               />
                             </td>
                           ))}
@@ -825,59 +854,71 @@ export function NewOrderView({
                     </table>
                   </div>
                 </div>
-              ))}
+                );
+              })}
 
-              {/* Optional Design Image Upload */}
+              {/* Optional Design Images Upload (up to 3) */}
               <div className="ui-field">
-                <span className="ui-field__label">Design Reference Image (optional)</span>
-                {previewImageUrl ? (
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 12,
-                      padding: 10,
-                      borderRadius: 12,
-                      border: '1px solid var(--color-blue-border)',
-                      backgroundColor: 'var(--color-blue-tint)',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-                      <img
-                        src={previewImageUrl}
-                        alt="Uploaded design preview"
+                <span className="ui-field__label">
+                  Design Reference Images ({pendingImages.length}/3 · optional)
+                </span>
+
+                {pendingImages.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 8 }}>
+                    {pendingImages.map((img) => (
+                      <div
+                        key={img.id}
                         style={{
-                          width: 56,
-                          height: 56,
-                          borderRadius: 10,
-                          objectFit: 'cover',
-                          border: '1px solid var(--color-border)',
-                          background: '#fff',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 12,
+                          padding: 10,
+                          borderRadius: 12,
+                          border: '1px solid var(--color-blue-border)',
+                          backgroundColor: 'var(--color-blue-tint)',
                         }}
-                      />
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-ink-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {designImageName || 'Design image'}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                          <img
+                            src={img.previewUrl}
+                            alt={img.name}
+                            style={{
+                              width: 52,
+                              height: 52,
+                              borderRadius: 10,
+                              objectFit: 'cover',
+                              border: '1px solid var(--color-border)',
+                              background: '#fff',
+                              flexShrink: 0,
+                            }}
+                          />
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-ink-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {img.name}
+                            </div>
+                            <div style={{ fontSize: 11.5, color: 'var(--color-ink-muted)' }}>
+                              {submitting && uploadProgress > 0
+                                ? `Uploading to Cloud Storage (${uploadProgress}%)...`
+                                : 'Ready to upload on order save'}
+                            </div>
+                          </div>
                         </div>
-                        <div style={{ fontSize: 11.5, color: 'var(--color-ink-muted)' }}>
-                          {submitting && uploadProgress > 0
-                            ? `Uploading to Cloud Storage (${uploadProgress}%)...`
-                            : 'Ready to upload on order save'}
-                        </div>
+                        <button
+                          type="button"
+                          className="ui-icon-btn"
+                          onClick={() => removeSelectedImage(img.id)}
+                          disabled={submitting}
+                          aria-label={`Remove ${img.name}`}
+                        >
+                          <X size={16} />
+                        </button>
                       </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="ui-icon-btn"
-                      onClick={clearSelectedImage}
-                      disabled={submitting}
-                      aria-label="Remove design image"
-                    >
-                      <X size={16} />
-                    </button>
+                    ))}
                   </div>
-                ) : (
+                )}
+
+                {pendingImages.length < 3 && (
                   <label
                     htmlFor="no-design-upload"
                     style={{
@@ -896,29 +937,20 @@ export function NewOrderView({
                     }}
                   >
                     <Upload size={16} color="var(--color-blue-primary)" />
-                    <span>Click to upload design image (PNG, JPG, WebP · max 5 MB)</span>
+                    <span>
+                      Click to upload up to {3 - pendingImages.length} more{' '}
+                      {3 - pendingImages.length === 1 ? 'image' : 'images'} (PNG, JPG, WebP · max 5 MB each)
+                    </span>
                     <input
                       id="no-design-upload"
                       type="file"
                       accept="image/png,image/jpeg,image/webp"
+                      multiple
                       className="sr-only"
                       onChange={handleDesignUpload}
                     />
                   </label>
                 )}
-              </div>
-
-              <div className="ui-field">
-                <label className="ui-field__label" htmlFor="no-notes">
-                  Floor / Stitching Notes (optional)
-                </label>
-                <textarea
-                  id="no-notes"
-                  className="ui-input ui-textarea"
-                  placeholder="Fabric, printing, or stitching instructions..."
-                  value={internalNotes}
-                  onChange={(e) => setInternalNotes(e.target.value)}
-                />
               </div>
             </div>
           </Card>
