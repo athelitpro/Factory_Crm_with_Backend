@@ -218,7 +218,7 @@ export function CustomerLoginPage({ initialError = '', onClearError }) {
         <div id="customer-recaptcha-container" />
 
         {!otpSent ? (
-          <form onSubmit={handleRequestOtp} className="crm-stack" style={{ gap: 14 }}>
+          <form onSubmit={handleRequestOtp} className="cp-login-form">
             <div className="ui-field">
               <label className="ui-field__label" htmlFor="cp-mobile">
                 Registered Mobile Number
@@ -247,7 +247,7 @@ export function CustomerLoginPage({ initialError = '', onClearError }) {
             </Button>
           </form>
         ) : (
-          <form onSubmit={handleVerifyOtp} className="crm-stack" style={{ gap: 14 }}>
+          <form onSubmit={handleVerifyOtp} className="cp-login-form">
             {!isVerified && (
               <div
                 className={`cp-status-pill ${

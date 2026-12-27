@@ -108,6 +108,13 @@
   flex-shrink: 0;
 }
 
+/* Form Stack */
+.cp-login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 /* +91 Fixed Prefix Phone Input */
 .cp-phone-group {
   display: flex;
