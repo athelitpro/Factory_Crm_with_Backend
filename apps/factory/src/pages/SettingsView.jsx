@@ -6,37 +6,133 @@ import {
   Pencil,
   Check,
   X,
-  ChevronLeft,
-  ChevronRight,
   Trash2,
   Scissors,
-  Wrench,
-  Power,
   AlertCircle,
+  ChevronDown,
+  User,
+  Ruler,
+  ShieldCheck,
+  Building2,
+  GripVertical,
 } from 'lucide-react';
-import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import { Badge } from '../components/ui/Badge';
-import { CUTTING_TABLE_STATUSES } from '../../../../shared/constants';
 import { extractFirebaseErrorMessage } from '../../../../shared/firebase';
 import { getTableStatusTone } from '../components/cutting/AssignCuttingTableModal';
+import { AuditTrailView } from './AuditTrailView';
+
+function SettingsAccordionCard({
+  id,
+  icon: Icon,
+  title,
+  summary,
+  badge,
+  isOpen,
+  onToggle,
+  actions,
+  children,
+}) {
+  return (
+    <section className={`st-card ${isOpen ? 'st-card--open' : ''}`}>
+      <div className="st-card__header">
+        <button
+          type="button"
+          className="st-card__trigger"
+          aria-expanded={isOpen}
+          aria-controls={`settings-panel-${id}`}
+          onClick={onToggle}
+        >
+          <span className="st-card__icon" aria-hidden="true">
+            <Icon size={18} />
+          </span>
+          <span className="st-card__titles">
+            <span className="st-card__title">
+              {title}
+              {badge && <span className="st-card__badge">{badge}</span>}
+            </span>
+            <span className="st-card__summary">{summary}</span>
+          </span>
+          <ChevronDown
+            size={18}
+            className={`st-card__chevron ${isOpen ? 'st-card__chevron--open' : ''}`}
+            aria-hidden="true"
+          />
+        </button>
+        {isOpen && actions && <div className="st-card__actions">{actions}</div>}
+      </div>
+
+      {isOpen && (
+        <div id={`settings-panel-${id}`} className="st-card__body">
+          {children}
+        </div>
+      )}
+    </section>
+  );
+}
 
 export function SettingsView({
   user,
   factorySettings = {},
   garmentSizes = [],
   cuttingTables = [],
+  auditLogs = [],
+  staffList = [],
+  globalSearchQuery = '',
+  hasMoreAuditLogs = false,
+  loadingMoreAudit = false,
+  onLoadMoreAuditLogs,
+  onUpdateAccountProfile,
   onUpdateFactorySettings,
   onUpdateSizes,
   onResetSizes,
   onAddCuttingTable,
   onRenameCuttingTable,
-  onToggleCuttingTableActive,
-  onSetCuttingTableStatus,
 }) {
   const isAdmin = user?.role === 'admin';
+  const [openSection, setOpenSection] = useState(null); // null | 'account' | 'sizes' | 'tables' | 'audit' | 'factory'
 
+  const toggleSection = (key) => {
+    setOpenSection((prev) => (prev === key ? null : key));
+  };
+
+  // Account Profile state
+  const [profileName, setProfileName] = useState(user?.name || '');
+  const [profileEmail, setProfileEmail] = useState(user?.email || '');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState('');
+  const [profileSavedMsg, setProfileSavedMsg] = useState('');
+
+  useEffect(() => {
+    setProfileName(user?.name || '');
+    setProfileEmail(user?.email || '');
+  }, [user?.name, user?.email]);
+
+  const handleSaveProfile = async (e) => {
+    e.preventDefault();
+    if (!isAdmin || !onUpdateAccountProfile || savingProfile) return;
+    const cleanName = profileName.trim();
+    const cleanEmail = profileEmail.trim();
+    if (!cleanName || !cleanEmail) {
+      setProfileError('Name and email are both required.');
+      return;
+    }
+    setProfileError('');
+    setProfileSavedMsg('');
+    setSavingProfile(true);
+    try {
+      await onUpdateAccountProfile({ name: cleanName, email: cleanEmail });
+      setProfileSavedMsg('Account profile updated.');
+      setTimeout(() => setProfileSavedMsg(''), 2500);
+    } catch (err) {
+      setProfileError(extractFirebaseErrorMessage(err, 'Unable to update account profile.'));
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  // Factory settings state
   const [factoryName, setFactoryName] = useState(factorySettings.factoryName || '');
   const [unitCode, setUnitCode] = useState(factorySettings.unitCode || '');
   const [dailyCapacity, setDailyCapacity] = useState(String(factorySettings.dailyCapacityUnits ?? 1200));
@@ -45,12 +141,16 @@ export function SettingsView({
   const [factoryError, setFactoryError] = useState('');
   const [savingFactory, setSavingFactory] = useState(false);
 
+  // Sizes state (with drag & drop)
   const [newSize, setNewSize] = useState('');
   const [sizeError, setSizeError] = useState('');
   const [savingSizes, setSavingSizes] = useState(false);
   const [editingSizeIdx, setEditingSizeIdx] = useState(null);
   const [editingSizeVal, setEditingSizeVal] = useState('');
+  const [dragSizeIdx, setDragSizeIdx] = useState(null);
+  const [dragOverIdx, setDragOverIdx] = useState(null);
 
+  // Cutting tables state
   const [newTableName, setNewTableName] = useState('');
   const [tableError, setTableError] = useState('');
   const [savingTables, setSavingTables] = useState(false);
@@ -121,12 +221,17 @@ export function SettingsView({
     if (ok) setNewSize('');
   };
 
-  const handleMoveSize = async (idx, dir) => {
-    const target = idx + dir;
-    if (target < 0 || target >= garmentSizes.length) return;
+  const handleDropSize = async (targetIdx) => {
+    if (dragSizeIdx === null || dragSizeIdx === targetIdx || savingSizes) {
+      setDragSizeIdx(null);
+      setDragOverIdx(null);
+      return;
+    }
     const copy = [...garmentSizes];
-    const [moved] = copy.splice(idx, 1);
-    copy.splice(target, 0, moved);
+    const [moved] = copy.splice(dragSizeIdx, 1);
+    copy.splice(targetIdx, 0, moved);
+    setDragSizeIdx(null);
+    setDragOverIdx(null);
     await applySizesUpdate(copy);
   };
 
@@ -148,20 +253,20 @@ export function SettingsView({
 
   const handleDeleteSize = async (idx) => {
     if (garmentSizes.length <= 1) {
-      setSizeError('At least 1 garment size is required.');
+      setSizeError('At least one size must remain.');
       return;
     }
     await applySizesUpdate(garmentSizes.filter((_, i) => i !== idx));
   };
 
   const handleResetDefaultSizes = async () => {
-    if (savingSizes || !onResetSizes) return;
+    if (!onResetSizes || savingSizes) return;
     setSizeError('');
     setSavingSizes(true);
     try {
       await onResetSizes();
     } catch (err) {
-      setSizeError(extractFirebaseErrorMessage(err, 'Unable to reset garment sizes.'));
+      setSizeError(extractFirebaseErrorMessage(err, 'Unable to reset default sizes.'));
     } finally {
       setSavingSizes(false);
     }
@@ -169,20 +274,16 @@ export function SettingsView({
 
   const handleAddTable = async (e) => {
     e.preventDefault();
-    if (savingTables) return;
-    const val = newTableName.trim();
-    if (!val) {
-      setTableError('Enter a table name (e.g. Table 07).');
-      return;
-    }
-    if (cuttingTables.some((t) => t.name.toLowerCase() === val.toLowerCase())) {
-      setTableError(`"${val}" already exists.`);
+    if (!onAddCuttingTable || savingTables) return;
+    const clean = newTableName.trim();
+    if (!clean) {
+      setTableError('Enter a cutting table name (e.g. Table 07).');
       return;
     }
     setTableError('');
     setSavingTables(true);
     try {
-      await onAddCuttingTable?.(val);
+      await onAddCuttingTable(clean);
       setNewTableName('');
     } catch (err) {
       setTableError(extractFirebaseErrorMessage(err, 'Unable to add cutting table.'));
@@ -192,17 +293,16 @@ export function SettingsView({
   };
 
   const handleSaveTableRename = async (tableId) => {
-    if (savingTables) return;
-    const val = editingTableName.trim();
-    if (!val) return;
-    if (cuttingTables.some((t) => t.id !== tableId && t.name.toLowerCase() === val.toLowerCase())) {
-      setTableError(`"${val}" already exists.`);
+    if (!onRenameCuttingTable || savingTables) return;
+    const clean = editingTableName.trim();
+    if (!clean) {
+      setTableError('Table name cannot be empty.');
       return;
     }
     setTableError('');
     setSavingTables(true);
     try {
-      await onRenameCuttingTable?.(tableId, val);
+      await onRenameCuttingTable(tableId, clean);
       setEditingTableId(null);
       setEditingTableName('');
     } catch (err) {
@@ -214,23 +314,92 @@ export function SettingsView({
 
   return (
     <div className="crm-stack">
-      <Card title="Account Profile">
-        <div className="form-grid-2">
-          <Input id="acc-name" label="Name" value={user?.name || ''} readOnly />
-          <Input id="acc-email" label="Email" value={user?.email || ''} readOnly />
+      <div className="cmd-header">
+        <div>
+          <h1 className="cmd-title">Settings</h1>
+          <p className="cmd-subtitle">
+            Click any section below to view or update its configuration.
+          </p>
         </div>
-        <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-          <Badge tone="blue">{isAdmin ? 'Admin' : 'Staff'}</Badge>
-        </div>
-      </Card>
+      </div>
+
+      <SettingsAccordionCard
+        id="account"
+        icon={User}
+        title="Account Profile"
+        summary={`${user?.name || 'User'} · ${user?.email || 'No email'}`}
+        badge={<Badge tone="blue">{isAdmin ? 'Admin' : 'Staff'}</Badge>}
+        isOpen={openSection === 'account'}
+        onToggle={() => toggleSection('account')}
+      >
+        <form onSubmit={handleSaveProfile} className="crm-stack" style={{ gap: 14 }}>
+          {profileError && (
+            <div className="ui-alert ui-alert--error">
+              <AlertCircle size={16} />
+              <span>{profileError}</span>
+            </div>
+          )}
+
+          <div className="form-grid-2">
+            <Input
+              id="acc-name"
+              label="Account Name"
+              value={profileName}
+              onChange={(e) => setProfileName(e.target.value)}
+              readOnly={!isAdmin}
+            />
+            <Input
+              id="acc-email"
+              label="Email Address"
+              type="email"
+              value={profileEmail}
+              onChange={(e) => setProfileEmail(e.target.value)}
+              readOnly={!isAdmin}
+            />
+          </div>
+
+          {isAdmin && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <Button type="submit" variant="primary" size="sm" disabled={savingProfile}>
+                {savingProfile ? 'Saving...' : 'Save Profile'}
+              </Button>
+              {profileSavedMsg && (
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 13,
+                    fontWeight: 600,
+                    color: '#065f46',
+                  }}
+                >
+                  <CheckCircle2 size={15} />
+                  {profileSavedMsg}
+                </span>
+              )}
+            </div>
+          )}
+        </form>
+      </SettingsAccordionCard>
 
       {isAdmin && (
         <>
-          <Card
+          <SettingsAccordionCard
+            id="sizes"
+            icon={Ruler}
             title="Edit Sizes"
+            summary={`${garmentSizes.length} sizes configured (${garmentSizes.slice(0, 6).join(', ')}${garmentSizes.length > 6 ? '…' : ''})`}
+            isOpen={openSection === 'sizes'}
+            onToggle={() => toggleSection('sizes')}
             actions={
               onResetSizes && (
-                <Button variant="secondary" size="sm" onClick={handleResetDefaultSizes} disabled={savingSizes}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleResetDefaultSizes}
+                  disabled={savingSizes}
+                >
                   <RotateCcw size={14} />
                   <span>Reset Defaults</span>
                 </Button>
@@ -240,21 +409,36 @@ export function SettingsView({
             <div className="crm-stack" style={{ gap: 14 }}>
               {sizeError && <div className="ui-alert ui-alert--error">{sizeError}</div>}
 
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <p style={{ margin: 0, fontSize: 12.5, color: 'var(--color-ink-muted)' }}>
+                Drag and drop size chips to reorder them. Changes save automatically.
+              </p>
+
+              <div className="st-size-grid">
                 {garmentSizes.map((sz, idx) => {
                   const isEditing = editingSizeIdx === idx;
+                  const isDragging = dragSizeIdx === idx;
+                  const isDragOver = dragOverIdx === idx && dragSizeIdx !== idx;
+
                   return (
                     <div
                       key={`${sz}-${idx}`}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        padding: '5px 8px',
-                        borderRadius: 10,
-                        border: '1px solid var(--color-border-strong)',
-                        backgroundColor: 'var(--color-bg-muted)',
+                      draggable={!isEditing && !savingSizes}
+                      onDragStart={() => setDragSizeIdx(idx)}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        if (dragOverIdx !== idx) setDragOverIdx(idx);
                       }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        handleDropSize(idx);
+                      }}
+                      onDragEnd={() => {
+                        setDragSizeIdx(null);
+                        setDragOverIdx(null);
+                      }}
+                      className={`st-size-chip ${isDragging ? 'st-size-chip--dragging' : ''} ${
+                        isDragOver ? 'st-size-chip--over' : ''
+                      }`}
                     >
                       {isEditing ? (
                         <>
@@ -291,39 +475,10 @@ export function SettingsView({
                         </>
                       ) : (
                         <>
-                          <button
-                            type="button"
-                            className="ui-icon-btn"
-                            disabled={savingSizes || idx === 0}
-                            onClick={() => handleMoveSize(idx, -1)}
-                            title="Move left"
-                            aria-label={`Move size ${sz} left`}
-                            style={{ width: 22, height: 22 }}
-                          >
-                            <ChevronLeft size={13} />
-                          </button>
-                          <span
-                            style={{
-                              minWidth: 24,
-                              textAlign: 'center',
-                              fontWeight: 700,
-                              fontSize: 13.5,
-                              color: 'var(--color-ink-primary)',
-                            }}
-                          >
-                            {sz}
+                          <span className="st-size-chip__grip" title="Drag to reorder" aria-hidden="true">
+                            <GripVertical size={13} />
                           </span>
-                          <button
-                            type="button"
-                            className="ui-icon-btn"
-                            disabled={savingSizes || idx === garmentSizes.length - 1}
-                            onClick={() => handleMoveSize(idx, 1)}
-                            title="Move right"
-                            aria-label={`Move size ${sz} right`}
-                            style={{ width: 22, height: 22 }}
-                          >
-                            <ChevronRight size={13} />
-                          </button>
+                          <span className="st-size-chip__label">{sz}</span>
                           <button
                             type="button"
                             className="ui-icon-btn"
@@ -383,9 +538,16 @@ export function SettingsView({
                 </Button>
               </form>
             </div>
-          </Card>
+          </SettingsAccordionCard>
 
-          <Card title="Cutting Tables Management">
+          <SettingsAccordionCard
+            id="tables"
+            icon={Scissors}
+            title="Cutting Tables Management"
+            summary={`${cuttingTables.length} cutting tables configured`}
+            isOpen={openSection === 'tables'}
+            onToggle={() => toggleSection('tables')}
+          >
             <div className="crm-stack" style={{ gap: 14 }}>
               {tableError && <div className="ui-alert ui-alert--error">{tableError}</div>}
 
@@ -395,7 +557,6 @@ export function SettingsView({
                     <tr>
                       <th>Table Name</th>
                       <th>Operational Status</th>
-                      <th>Active State</th>
                       <th style={{ textAlign: 'right' }}>Actions</th>
                     </tr>
                   </thead>
@@ -403,7 +564,6 @@ export function SettingsView({
                     {cuttingTables.map((table) => {
                       const isEditing = editingTableId === table.id;
                       const hasOrder = Boolean(table.assignedOrderId);
-                      const isMaint = table.status === CUTTING_TABLE_STATUSES.MAINTENANCE;
 
                       return (
                         <tr key={table.id}>
@@ -458,63 +618,19 @@ export function SettingsView({
                               {table.status}
                             </Badge>
                           </td>
-                          <td>
-                            <Badge tone={table.isActive ? 'success' : 'neutral'}>
-                              {table.isActive ? 'Active' : 'Inactive'}
-                            </Badge>
-                          </td>
                           <td style={{ textAlign: 'right' }}>
-                            <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 6, justifyContent: 'flex-end' }}>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                disabled={savingTables}
-                                onClick={() => {
-                                  setEditingTableId(table.id);
-                                  setEditingTableName(table.name);
-                                }}
-                              >
-                                <Pencil size={13} />
-                                <span>Rename</span>
-                              </Button>
-
-                              <Button
-                                variant={isMaint ? 'secondary' : 'ghost'}
-                                size="sm"
-                                disabled={savingTables || hasOrder}
-                                title={
-                                  hasOrder
-                                    ? 'Complete or reassign the active order before changing maintenance status'
-                                    : undefined
-                                }
-                                onClick={() =>
-                                  onSetCuttingTableStatus?.(
-                                    table.id,
-                                    isMaint
-                                      ? CUTTING_TABLE_STATUSES.AVAILABLE
-                                      : CUTTING_TABLE_STATUSES.MAINTENANCE
-                                  )
-                                }
-                              >
-                                <Wrench size={13} />
-                                <span>{isMaint ? 'Set Available' : 'Maintenance'}</span>
-                              </Button>
-
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                disabled={savingTables || hasOrder}
-                                title={
-                                  hasOrder
-                                    ? 'Complete or reassign the active order before deactivating'
-                                    : undefined
-                                }
-                                onClick={() => onToggleCuttingTableActive?.(table.id, !table.isActive)}
-                              >
-                                <Power size={13} />
-                                <span>{table.isActive ? 'Deactivate' : 'Activate'}</span>
-                              </Button>
-                            </div>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={savingTables}
+                              onClick={() => {
+                                setEditingTableId(table.id);
+                                setEditingTableName(table.name);
+                              }}
+                            >
+                              <Pencil size={13} />
+                              <span>Rename</span>
+                            </Button>
                           </td>
                         </tr>
                       );
@@ -550,9 +666,35 @@ export function SettingsView({
                 </Button>
               </form>
             </div>
-          </Card>
+          </SettingsAccordionCard>
 
-          <Card title="Factory Unit Configuration">
+          <SettingsAccordionCard
+            id="audit"
+            icon={ShieldCheck}
+            title="Audit Trail"
+            summary="System, staff & order activity logs (paginated on demand)"
+            isOpen={openSection === 'audit'}
+            onToggle={() => toggleSection('audit')}
+          >
+            <AuditTrailView
+              auditLogs={auditLogs}
+              staffList={staffList}
+              currentUser={user}
+              globalSearchQuery={globalSearchQuery}
+              hasMore={hasMoreAuditLogs}
+              loadingMore={loadingMoreAudit}
+              onLoadMore={onLoadMoreAuditLogs}
+            />
+          </SettingsAccordionCard>
+
+          <SettingsAccordionCard
+            id="factory"
+            icon={Building2}
+            title="Factory Unit Configuration"
+            summary={`${factorySettings.factoryName || 'AthleitPRO'} · Unit ${factorySettings.unitCode || 'AP-01'}`}
+            isOpen={openSection === 'factory'}
+            onToggle={() => toggleSection('factory')}
+          >
             <form onSubmit={handleSaveFactory} className="crm-stack" style={{ gap: 14 }}>
               {factoryError && (
                 <div className="ui-alert ui-alert--error">
@@ -560,49 +702,57 @@ export function SettingsView({
                   <span>{factoryError}</span>
                 </div>
               )}
-              {savedMsg && (
-                <div className="ui-alert ui-alert--success">
-                  <CheckCircle2 size={16} />
-                  <span>{savedMsg}</span>
-                </div>
-              )}
+
               <div className="form-grid-2">
                 <Input
-                  id="fac-name"
-                  label="Factory Name"
+                  id="set-name"
+                  label="Factory / Brand Name"
                   value={factoryName}
                   onChange={(e) => setFactoryName(e.target.value)}
                 />
                 <Input
-                  id="fac-code"
+                  id="set-code"
                   label="Unit Code"
                   value={unitCode}
                   onChange={(e) => setUnitCode(e.target.value)}
                 />
-              </div>
-              <div className="form-grid-2">
                 <Input
-                  id="fac-cap"
+                  id="set-cap"
+                  label="Daily Capacity (pcs)"
                   type="number"
-                  label="Daily Target Capacity (Units)"
                   value={dailyCapacity}
                   onChange={(e) => setDailyCapacity(e.target.value)}
                 />
                 <Input
-                  id="fac-lead"
+                  id="set-lead"
+                  label="Default Lead Time (days)"
                   type="number"
-                  label="Default Lead Time (Days)"
                   value={leadDays}
                   onChange={(e) => setLeadDays(e.target.value)}
                 />
               </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <Button type="submit" variant="primary" loading={savingFactory} disabled={savingFactory}>
-                  Save Factory Settings
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <Button type="submit" variant="primary" size="sm" disabled={savingFactory}>
+                  {savingFactory ? 'Saving...' : 'Save Factory Settings'}
                 </Button>
+                {savedMsg && (
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontSize: 13,
+                      fontWeight: 600,
+                      color: '#065f46',
+                    }}
+                  >
+                    <CheckCircle2 size={15} />
+                    {savedMsg}
+                  </span>
+                )}
               </div>
             </form>
-          </Card>
+          </SettingsAccordionCard>
         </>
       )}
     </div>

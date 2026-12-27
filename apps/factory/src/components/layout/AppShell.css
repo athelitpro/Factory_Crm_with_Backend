@@ -594,3 +594,56 @@
     display: none;
   }
 }
+
+/* Topbar Messages Icon Button */
+.topbar-msg-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 9999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-surface);
+  color: var(--color-ink-secondary);
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+  flex-shrink: 0;
+}
+
+.topbar-msg-btn:hover {
+  border-color: var(--color-blue-primary);
+  color: var(--color-blue-primary);
+  background: #f4f8ff;
+}
+
+.topbar-msg-btn--active {
+  background: var(--color-blue-primary);
+  border-color: var(--color-blue-primary);
+  color: #ffffff;
+  box-shadow: 0 6px 16px -6px rgba(27, 77, 255, 0.5);
+}
+
+.topbar-msg-btn--active:hover {
+  background: var(--color-blue-primary);
+  color: #ffffff;
+}
+
+.topbar-msg-btn__badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 18px;
+  text-align: center;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(220, 38, 38, 0.35);
+}

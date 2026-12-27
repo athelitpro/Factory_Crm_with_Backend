@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
-import { Menu, Search, LogOut, X, Plus } from 'lucide-react';
+import { Menu, Search, LogOut, X, Plus, MessageSquare } from 'lucide-react';
 import { BrandLogo } from '../ui/BrandLogo';
 import { Badge } from '../ui/Badge';
 import './AppShell.css';
@@ -15,6 +15,9 @@ export function AppShell({
   showSearch = true,
   onLogout,
   onNewOrder,
+  showMessagesButton = false,
+  unreadMessagesCount = 0,
+  onOpenMessages,
   children,
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -227,6 +230,27 @@ export function AppShell({
                   />
                   <span className="topbar-search-pill__kbd">Ctrl K</span>
                 </div>
+              )}
+
+              {showMessagesButton && (
+                <button
+                  type="button"
+                  className={`topbar-msg-btn ${
+                    activePage === 'messages' ? 'topbar-msg-btn--active' : ''
+                  }`}
+                  onClick={onOpenMessages}
+                  aria-label={`Customer Messages${
+                    unreadMessagesCount > 0 ? ` (${unreadMessagesCount} unread)` : ''
+                  }`}
+                  title="Customer Messages"
+                >
+                  <MessageSquare size={17} />
+                  {unreadMessagesCount > 0 && (
+                    <span className="topbar-msg-btn__badge">
+                      {unreadMessagesCount > 9 ? '9+' : unreadMessagesCount}
+                    </span>
+                  )}
+                </button>
               )}
 
               <div className="topbar-profile-pill">

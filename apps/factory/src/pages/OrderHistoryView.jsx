@@ -111,17 +111,23 @@ export function OrderHistoryView({
       .sort((a, b) => b._dispatch.timestamp - a._dispatch.timestamp);
   }, [archivedOrders]);
 
-  const currentYear = Math.max(ARCHIVE_START_YEAR, Number(getTodayISO().slice(0, 4)));
+  const todayIso = getTodayISO();
+  const currentYear = Math.max(ARCHIVE_START_YEAR, Number(todayIso.slice(0, 4)));
+  const currentMonthIndex = Math.max(0, Math.min(11, Number(todayIso.slice(5, 7)) - 1));
   const availableYears = useMemo(() => {
-    const maxYear = Math.max(
-      currentYear + 1,
+    const years = new Set();
+    const minYear = Math.min(
+      ARCHIVE_START_YEAR,
       ...dispatchedRecords.map((o) => o._dispatch.year)
     );
-    const years = new Set();
-    for (let y = ARCHIVE_START_YEAR; y <= maxYear; y += 1) {
+    const maxYear = Math.max(
+      currentYear,
+      ...dispatchedRecords.map((o) => o._dispatch.year)
+    );
+    for (let y = minYear; y <= maxYear; y += 1) {
       years.add(y);
     }
-    return Array.from(years).sort((a, b) => a - b);
+    return Array.from(years).sort((a, b) => b - a);
   }, [dispatchedRecords, currentYear]);
 
   const productCategories = useMemo(() => {
@@ -251,9 +257,28 @@ export function OrderHistoryView({
     [yearOrders]
   );
 
-  // Month summaries (all 12 months)
+  // Month summaries (current-month-first / reverse-chronological, no future empty months)
   const monthSummaries = useMemo(() => {
-    return MONTH_NAMES.map((name, idx) => {
+    const indices = [];
+    if (selectedYear === currentYear) {
+      for (let i = 11; i > currentMonthIndex; i -= 1) {
+        if (yearOrders.some((o) => o._dispatch.month === i)) indices.push(i);
+      }
+      for (let i = currentMonthIndex; i >= 0; i -= 1) {
+        indices.push(i);
+      }
+    } else if (selectedYear < currentYear) {
+      for (let i = 11; i >= 0; i -= 1) {
+        indices.push(i);
+      }
+    } else {
+      for (let i = 11; i >= 0; i -= 1) {
+        if (yearOrders.some((o) => o._dispatch.month === i)) indices.push(i);
+      }
+    }
+
+    return indices.map((idx) => {
+      const name = MONTH_NAMES[idx];
       const mOrders = yearOrders.filter((o) => o._dispatch.month === idx);
       const uniqueParties = new Set(mOrders.map((o) => o.customerId || o.customerName)).size;
       const dispatchDays = new Set(mOrders.map((o) => o._dispatch.dateKey)).size;
@@ -265,7 +290,7 @@ export function OrderHistoryView({
         dispatchDays,
       };
     });
-  }, [yearOrders]);
+  }, [yearOrders, selectedYear, currentYear, currentMonthIndex]);
 
   // Day-wise groups for selectedMonth
   const monthDayGroups = useMemo(() => {
@@ -431,9 +456,9 @@ export function OrderHistoryView({
           onChange={(e) => setFilterMonth(e.target.value)}
         >
           <option value="all">All Months</option>
-          {MONTH_NAMES.map((m, idx) => (
-            <option key={m} value={idx}>
-              {m}
+          {monthSummaries.map((m) => (
+            <option key={m.monthIndex} value={m.monthIndex}>
+              {m.name}
             </option>
           ))}
         </select>

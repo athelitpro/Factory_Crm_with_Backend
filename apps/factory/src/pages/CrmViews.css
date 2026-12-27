@@ -2710,3 +2710,336 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* =========================================================
+   Orders — Daily Dispatch Schedule Table
+   ========================================================= */
+.ord-dispatch-toolbar {
+  align-items: center;
+  gap: 12px;
+}
+
+.ord-date-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  padding: 2px 4px;
+}
+
+.ord-date-picker-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  cursor: pointer;
+}
+
+.ord-date-picker-icon {
+  color: var(--color-blue-primary);
+  flex-shrink: 0;
+}
+
+.ord-date-picker-input {
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-ink-primary);
+  outline: none;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.ord-dispatch-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ord-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ord-summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 9999px;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border);
+  font-size: 12.5px;
+  color: var(--color-ink-secondary);
+}
+
+.ord-summary-chip strong {
+  color: var(--color-ink-primary);
+  font-weight: 700;
+}
+
+.ord-summary-chip--warn {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #b91c1c;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ord-dispatch-table th {
+  white-space: nowrap;
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ord-dispatch-table td {
+  vertical-align: middle;
+}
+
+.ord-num-col {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ord-dispatch-id {
+  font-weight: 800;
+  color: var(--color-ink-primary);
+  white-space: nowrap;
+}
+
+.ord-dispatch-party {
+  font-weight: 700;
+  color: var(--color-ink-primary);
+}
+
+.ord-dispatch-sub {
+  font-size: 11.5px;
+  color: var(--color-ink-muted);
+  margin-top: 1px;
+}
+
+.ord-dispatch-qty {
+  font-weight: 800;
+  color: var(--color-blue-primary);
+}
+
+.ord-dispatch-date--overdue {
+  color: #b91c1c;
+  font-weight: 700;
+}
+
+.ord-dispatch-row--urgent {
+  background: rgba(254, 242, 242, 0.45);
+}
+
+.ord-dispatch-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ord-dispatch-stage__name {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--color-ink-primary);
+}
+
+.ord-dispatch-total-row td {
+  background: #f4f7fc;
+  border-top: 2px solid var(--color-border-strong);
+  font-weight: 800;
+  font-size: 13px;
+  color: var(--color-ink-primary);
+}
+
+@media (max-width: 1024px) {
+  .ord-col-sticky-id {
+    position: sticky;
+    left: 0;
+    background: var(--color-bg-surface);
+    z-index: 2;
+  }
+
+  .ord-dispatch-total-row .ord-col-sticky-id {
+    background: #f4f7fc;
+  }
+}
+
+/* =========================================================
+   Settings — Accordion Cards & Drag-and-Drop Sizes
+   ========================================================= */
+.st-card {
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  box-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.06);
+  overflow: hidden;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.st-card--open {
+  border-color: var(--color-border-strong);
+  box-shadow: 0 10px 28px -12px rgba(15, 23, 42, 0.1);
+}
+
+.st-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 16px 4px 4px;
+}
+
+.st-card__trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.st-card__trigger:hover .st-card__icon {
+  background: #e8f0ff;
+  color: var(--color-blue-primary);
+}
+
+.st-card__icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: #f1f5f9;
+  color: var(--color-ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.st-card--open .st-card__icon {
+  background: #e8f0ff;
+  color: var(--color-blue-primary);
+}
+
+.st-card__titles {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.st-card__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-ink-primary);
+  flex-wrap: wrap;
+}
+
+.st-card__summary {
+  font-size: 12.5px;
+  color: var(--color-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.st-card__chevron {
+  color: var(--color-ink-muted);
+  flex-shrink: 0;
+  transition: transform 0.18s ease;
+}
+
+.st-card__chevron--open {
+  transform: rotate(180deg);
+  color: var(--color-blue-primary);
+}
+
+.st-card__actions {
+  flex-shrink: 0;
+}
+
+.st-card__body {
+  padding: 16px 20px 20px;
+  border-top: 1px solid var(--color-border);
+}
+
+.st-size-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.st-size-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-bg-muted);
+  cursor: grab;
+  user-select: none;
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.14s ease, opacity 0.14s ease;
+}
+
+.st-size-chip:active {
+  cursor: grabbing;
+}
+
+.st-size-chip--dragging {
+  opacity: 0.45;
+  transform: scale(0.96);
+}
+
+.st-size-chip--over {
+  border-color: var(--color-blue-primary);
+  background: #e8f0ff;
+}
+
+.st-size-chip__grip {
+  display: inline-flex;
+  color: var(--color-ink-muted);
+}
+
+.st-size-chip__label {
+  min-width: 24px;
+  text-align: center;
+  font-weight: 700;
+  font-size: 13.5px;
+  color: var(--color-ink-primary);
+}
+
+@media (max-width: 640px) {
+  .st-card__header {
+    flex-wrap: wrap;
+    padding-right: 12px;
+  }
+
+  .st-card__actions {
+    padding: 0 0 12px 16px;
+  }
+
+  .st-card__body {
+    padding: 14px;
+  }
+}

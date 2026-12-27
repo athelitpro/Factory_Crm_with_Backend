@@ -45,7 +45,6 @@ import { ProductionView } from './pages/ProductionView';
 import { CollectionLineView } from './pages/CollectionLineView';
 import { CuttingTablesView } from './pages/CuttingTablesView';
 import { OrderHistoryView } from './pages/OrderHistoryView';
-import { AuditTrailView } from './pages/AuditTrailView';
 import { CustomersView } from './pages/CustomersView';
 import { StaffView } from './pages/StaffView';
 import { CustomerMessagesView } from './pages/CustomerMessagesView';
@@ -554,10 +553,8 @@ export function App() {
       { id: 'stages', label: 'Workflow Stages', icon: GitBranch, section: 'PRODUCTION' },
       { id: 'order-history', label: 'Order History', icon: History, section: 'RECORDS' },
       { id: 'customers', label: 'Customers', icon: Users, section: 'PEOPLE' },
-      { id: 'messages', label: 'Messages', icon: MessageSquare, section: 'PEOPLE', badge: unreadMessagesCount },
       { id: 'staff', label: 'Staff', icon: UserCheck, section: 'PEOPLE' },
       { id: 'reports', label: 'Reports', icon: BarChart3, section: 'INSIGHTS' },
-      { id: 'audit-trail', label: 'Audit Trail', icon: ShieldCheck, section: 'INSIGHTS' },
       { id: 'settings', label: 'Settings', icon: Settings, section: 'INSIGHTS' },
     ];
   } else if (effectiveUser.role === 'staff') {
@@ -579,6 +576,8 @@ export function App() {
   const currentNav =
     activePage === 'new-order' && canCreateOrder
       ? { id: 'new-order', label: 'New order' }
+      : activePage === 'messages' && effectiveUser.role === 'admin'
+      ? { id: 'messages', label: 'Customer Messages' }
       : navItems.find((n) => n.id === activePage) || navItems[0];
   const selectedOrder = orders.find((o) => o.id === selectedOrderId) || null;
 
@@ -602,6 +601,12 @@ export function App() {
       }
       onLogout={handleLogout}
       onNewOrder={canCreateOrder ? handleTriggerNewOrder : undefined}
+      showMessagesButton={effectiveUser.role === 'admin'}
+      unreadMessagesCount={unreadMessagesCount}
+      onOpenMessages={() => {
+        setActionError('');
+        setActivePage('messages');
+      }}
     >
       {workspaceError && (
         <div className="ui-alert ui-alert--error" role="alert" style={{ marginBottom: 14 }}>
@@ -794,18 +799,6 @@ export function App() {
             />
           )}
 
-          {currentNav.id === 'audit-trail' && user.role === 'admin' && (
-            <AuditTrailView
-              auditLogs={auditLogs}
-              staffList={staffList}
-              currentUser={user}
-              globalSearchQuery={searchQuery}
-              hasMore={hasMoreAuditLogs}
-              loadingMore={loadingMoreAudit}
-              onLoadMore={handleLoadMoreAuditLogs}
-            />
-          )}
-
           {currentNav.id === 'stages' && user.role === 'admin' && (
             <WorkflowStagesView
               stages={stages}
@@ -824,13 +817,18 @@ export function App() {
               factorySettings={factorySettings}
               garmentSizes={garmentSizes}
               cuttingTables={cuttingTables}
+              auditLogs={auditLogs}
+              staffList={staffList}
+              globalSearchQuery={searchQuery}
+              hasMoreAuditLogs={hasMoreAuditLogs}
+              loadingMoreAudit={loadingMoreAudit}
+              onLoadMoreAuditLogs={handleLoadMoreAuditLogs}
+              onUpdateAccountProfile={(patch) => handleUpdateStaff(user.uid, patch)}
               onUpdateFactorySettings={handleUpdateFactorySettings}
               onUpdateSizes={handleUpdateSizes}
               onResetSizes={handleResetSizes}
               onAddCuttingTable={handleAddCuttingTable}
               onRenameCuttingTable={handleRenameCuttingTable}
-              onToggleCuttingTableActive={handleToggleCuttingTableActive}
-              onSetCuttingTableStatus={handleSetCuttingTableStatus}
             />
           )}
 
