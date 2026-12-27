@@ -53,6 +53,7 @@ import { SettingsView } from './pages/SettingsView';
 import { WorkflowStagesView } from './pages/WorkflowStagesView';
 import { NewOrderView } from './pages/NewOrderView';
 import { OrderDetailModal } from './components/orders/OrderDetailModal';
+import { ErrorBoundary } from './components/ui/ErrorBoundary';
 
 const DEFAULT_FACTORY_SETTINGS = {
   factoryName: 'AthleitPRO Garment Unit 01',
@@ -655,6 +656,7 @@ export function App() {
           Syncing live factory workspace...
         </div>
       ) : (
+        <ErrorBoundary key={currentNav.id} onReset={() => setActivePage('overview')}>
         <div key={currentNav.id} className="page-transition">
           {currentNav.id === 'new-order' && canCreateOrder && (
             <NewOrderView
@@ -854,6 +856,7 @@ export function App() {
             onMarkDispatched={handleMarkDispatched}
           />
         </div>
+        </ErrorBoundary>
       )}
     </AppShell>
   );

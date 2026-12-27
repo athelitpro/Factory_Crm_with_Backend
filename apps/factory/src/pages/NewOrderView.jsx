@@ -92,12 +92,15 @@ export function NewOrderView({
     }
   };
 
+  const pendingImagesRef = useRef([]);
+  pendingImagesRef.current = pendingImages;
+
   useEffect(() => {
     loadPreviewNumbers(false);
     return () => {
-      if (previewUrlRef.current) {
-        URL.revokeObjectURL(previewUrlRef.current);
-      }
+      pendingImagesRef.current.forEach((item) => {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      });
     };
   }, []);
 
@@ -1020,9 +1023,9 @@ export function NewOrderView({
                 <strong>{orderPlacedBy || '—'}</strong>
               </div>
               <div className="os-product-tile" aria-hidden="true" style={{ overflow: 'hidden' }}>
-                {previewImageUrl ? (
+                {pendingImages[0]?.previewUrl ? (
                   <img
-                    src={previewImageUrl}
+                    src={pendingImages[0].previewUrl}
                     alt=""
                     style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                   />

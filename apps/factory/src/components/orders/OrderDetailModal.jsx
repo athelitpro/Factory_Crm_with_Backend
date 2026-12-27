@@ -163,7 +163,7 @@ export function OrderDetailModal({
     e.target.value = '';
     if (files.length === 0) return;
 
-    const currentCount = displayImages.length;
+    const currentCount = orderImages.length;
     const remainingSlots = 3 - currentCount;
     if (remainingSlots <= 0) {
       setModalError('Maximum 3 design images allowed per order.');
@@ -931,7 +931,7 @@ export function OrderDetailModal({
                   ))}
                 </div>
               )}
-              {displayImages.length < 3 && (
+              {orderImages.length < 3 && (
                 <label
                   htmlFor="od-design-upload"
                   style={{
@@ -954,7 +954,7 @@ export function OrderDetailModal({
                   <span>
                     {uploadingMedia
                       ? 'Uploading...'
-                      : `Upload images (${displayImages.length}/3 max · PNG, JPG, WebP · max 5 MB)`}
+                      : `Upload images (${orderImages.length}/3 max · PNG, JPG, WebP · max 5 MB)`}
                   </span>
                   <input
                     id="od-design-upload"
