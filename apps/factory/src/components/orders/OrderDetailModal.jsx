@@ -14,11 +14,13 @@ import {
   CheckCircle2,
   ArrowLeftRight,
   FileText,
+  Printer,
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { Badge } from '../ui/Badge';
 import { AssignCuttingTableModal, getTableStatusTone } from '../cutting/AssignCuttingTableModal';
+import { OrderSheetPreview } from './OrderSheetPreview';
 import {
   GARMENT_SIZES,
   CUTTING_PROGRESS_STATUSES,
@@ -99,6 +101,7 @@ export function OrderDetailModal({
   const [sizeGrid, setSizeGrid] = useState(() => order?.sizeGrid || { half: {}, full: {} });
   const [editingQty, setEditingQty] = useState(false);
   const [tableModalOpen, setTableModalOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState('details'); // 'details' | 'sheet'
 
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [uploadProgressText, setUploadProgressText] = useState('');
@@ -119,6 +122,7 @@ export function OrderDetailModal({
       setOrderDocuments(Array.isArray(order.documents) ? order.documents : []);
       setSizeGrid(order.sizeGrid || { half: {}, full: {} });
       setEditingQty(false);
+      setActiveTab('details');
       setModalError('');
       setUploadProgressText('');
     }
@@ -509,6 +513,33 @@ export function OrderDetailModal({
             </div>
           </div>
 
+          {/* Details / Printable Order Sheet Tabs */}
+          <div className="ord-pill-tabs" role="tablist" aria-label="Order view mode" style={{ alignSelf: 'flex-start' }}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'details'}
+              className={`ord-pill-tab ${activeTab === 'details' ? 'ord-pill-tab--active' : ''}`}
+              onClick={() => setActiveTab('details')}
+            >
+              Order Details
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'sheet'}
+              className={`ord-pill-tab ${activeTab === 'sheet' ? 'ord-pill-tab--active' : ''}`}
+              onClick={() => setActiveTab('sheet')}
+            >
+              <Printer size={13} style={{ marginRight: 5, verticalAlign: '-2px' }} />
+              Order Sheet
+            </button>
+          </div>
+
+          {activeTab === 'sheet' ? (
+            <OrderSheetPreview order={order} />
+          ) : (
+            <>
           {/* Next step callout */}
           <div
             className="od-next-banner"
@@ -1050,6 +1081,8 @@ export function OrderDetailModal({
               placeholder="Visible to customer in their portal..."
             />
           </div>
+            </>
+          )}
         </div>
       </Modal>
 

@@ -9,13 +9,16 @@ import {
   X,
   Package,
   ZoomIn,
+  Printer,
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { Badge } from '../ui/Badge';
+import { OrderSheetPreview } from '../orders/OrderSheetPreview';
 import { formatDateTime, safeMediaUrl } from '../../services/crmRepository';
 
 export function ArchivedOrderDetailDrawer({ order, customers = [], onClose }) {
   const [previewImage, setPreviewImage] = useState(null);
+  const [activeTab, setActiveTab] = useState('details');
 
   if (!order) return null;
 
@@ -70,6 +73,33 @@ export function ArchivedOrderDetailDrawer({ order, customers = [], onClose }) {
             </div>
           </div>
 
+          {/* Details / Printable Order Sheet Tabs */}
+          <div className="ord-pill-tabs" role="tablist" aria-label="Archived order view mode" style={{ alignSelf: 'flex-start' }}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'details'}
+              className={`ord-pill-tab ${activeTab === 'details' ? 'ord-pill-tab--active' : ''}`}
+              onClick={() => setActiveTab('details')}
+            >
+              Order Details
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'sheet'}
+              className={`ord-pill-tab ${activeTab === 'sheet' ? 'ord-pill-tab--active' : ''}`}
+              onClick={() => setActiveTab('sheet')}
+            >
+              <Printer size={13} style={{ marginRight: 5, verticalAlign: '-2px' }} />
+              Order Sheet
+            </button>
+          </div>
+
+          {activeTab === 'sheet' ? (
+            <OrderSheetPreview order={order} />
+          ) : (
+            <>
           {/* Basic Information */}
           <div className="od-specs-card">
             <div>
@@ -255,6 +285,8 @@ export function ArchivedOrderDetailDrawer({ order, customers = [], onClose }) {
                 ))}
               </div>
             </div>
+          )}
+            </>
           )}
         </div>
       </Modal>
