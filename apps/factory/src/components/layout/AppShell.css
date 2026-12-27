@@ -481,7 +481,51 @@
 .app-content {
   flex: 1;
   width: 100%;
-  max-width: 1320px;
+  min-width: 0;
+  max-width: none;
+}
+
+@media (min-width: 1800px) {
+  .app-shell {
+    padding: 18px 24px;
+    gap: 26px;
+  }
+
+  .app-sidebar {
+    width: 268px;
+    height: calc(100vh - 36px);
+    top: 18px;
+  }
+
+  .app-main {
+    padding: 0 8px 40px;
+  }
+
+  .topbar-search-pill {
+    width: 340px;
+  }
+}
+
+@media (min-width: 2400px) {
+  .app-shell {
+    padding: 24px 32px;
+    gap: 32px;
+  }
+
+  .app-sidebar {
+    width: 292px;
+    height: calc(100vh - 48px);
+    top: 24px;
+  }
+
+  .app-topbar {
+    margin-bottom: 24px;
+  }
+
+  .topbar-search-pill {
+    width: 420px;
+    height: 40px;
+  }
 }
 
 @keyframes pageEnter {
@@ -504,7 +548,7 @@
   display: none;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1024px) {
   .app-shell {
     padding: 10px;
     gap: 0;

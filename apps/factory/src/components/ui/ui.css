@@ -450,6 +450,16 @@
   max-width: 720px;
 }
 
+@media (min-width: 1800px) {
+  .ui-modal--lg {
+    max-width: min(940px, 90vw);
+  }
+
+  .ui-drawer {
+    max-width: min(820px, 88vw);
+  }
+}
+
 .ui-modal-backdrop--drawer {
   justify-content: flex-end;
   align-items: stretch;
