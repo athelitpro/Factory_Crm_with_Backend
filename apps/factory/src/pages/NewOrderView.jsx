@@ -39,6 +39,7 @@ export function NewOrderView({
   staffList = [],
   stages = [],
   garmentSizes = GARMENT_SIZES,
+  factorySettings = {},
   onCreateOrder,
   onCancel,
 }) {
@@ -146,6 +147,15 @@ export function NewOrderView({
   });
 
   const grandTotal = garmentBreakdowns.reduce((sum, g) => sum + g.grandTotal, 0);
+
+  const rawDailyLimit = Number(factorySettings?.dailyCapacityUnits);
+  const dailyLimit = Number.isFinite(rawDailyLimit) && rawDailyLimit > 0 ? rawDailyLimit : null;
+  const bookedPiecesForDate = orders
+    .filter((o) => (o.factoryBookingDate || '') === factoryBookingDate)
+    .reduce((sum, o) => sum + (Number(o.totalQty) || 0), 0);
+  const remainingPieces = dailyLimit !== null ? Math.max(0, dailyLimit - bookedPiecesForDate) : null;
+  const exceedsDailyLimit =
+    dailyLimit !== null && grandTotal > 0 && bookedPiecesForDate + grandTotal > dailyLimit;
 
   const combinedSizeGrid = { half: {}, full: {} };
   garmentSizes.forEach((sz) => {
@@ -292,6 +302,12 @@ export function NewOrderView({
     }
     if (grandTotal <= 0) {
       setError('Enter at least 1 piece in the size breakdown table.');
+      return;
+    }
+    if (exceedsDailyLimit) {
+      setError(
+        `Daily order limit exceeded for ${factoryBookingDate}. ${bookedPiecesForDate} / ${dailyLimit} pcs already booked (${remainingPieces} pcs remaining), and this order has ${grandTotal} pcs. Change the daily order limit in Admin Settings to place this order.`
+      );
       return;
     }
 
@@ -1065,13 +1081,72 @@ export function NewOrderView({
             </div>
           </div>
 
+          {dailyLimit !== null && (
+            <div
+              className={`os-qty-box ${exceedsDailyLimit ? 'os-qty-box--limit-exceeded' : ''}`}
+              style={{
+                borderColor: exceedsDailyLimit ? '#fca5a5' : undefined,
+                background: exceedsDailyLimit ? '#fef2f2' : undefined,
+              }}
+            >
+              <div className="os-qty-box__top" style={{ fontSize: 12.5 }}>
+                <span>Daily Order Limit ({factoryBookingDate})</span>
+                <span
+                  style={{
+                    fontWeight: 800,
+                    color: exceedsDailyLimit ? '#b91c1c' : 'var(--color-ink-primary)',
+                  }}
+                >
+                  {bookedPiecesForDate + grandTotal} / {dailyLimit} pcs
+                </span>
+              </div>
+              <div
+                style={{
+                  height: 6,
+                  borderRadius: 9999,
+                  background: '#e2e8f0',
+                  overflow: 'hidden',
+                  margin: '8px 0',
+                }}
+              >
+                <div
+                  style={{
+                    height: '100%',
+                    width: `${Math.min(100, Math.round(((bookedPiecesForDate + grandTotal) / dailyLimit) * 100))}%`,
+                    background: exceedsDailyLimit
+                      ? '#dc2626'
+                      : remainingPieces <= Math.max(20, dailyLimit * 0.1)
+                      ? '#d97706'
+                      : 'var(--color-blue-primary)',
+                    transition: 'width 0.2s ease',
+                  }}
+                />
+              </div>
+              <div className="os-qty-box__sub" style={{ color: exceedsDailyLimit ? '#b91c1c' : undefined }}>
+                {exceedsDailyLimit ? (
+                  <>
+                    <AlertCircle size={13} style={{ flexShrink: 0 }} />
+                    <span>
+                      Exceeds daily limit by {(bookedPiecesForDate + grandTotal - dailyLimit).toLocaleString()} pcs (only{' '}
+                      {remainingPieces} pcs left today). Update limit in Admin Settings.
+                    </span>
+                  </>
+                ) : (
+                  <span>
+                    {bookedPiecesForDate} booked today · <strong>{remainingPieces} pcs</strong> remaining before this order.
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
           <Button
             type="submit"
-            variant={grandTotal > 0 ? 'primary' : 'secondary'}
+            variant={grandTotal > 0 && !exceedsDailyLimit ? 'primary' : 'secondary'}
             size="lg"
             fullWidth
             loading={submitting}
-            disabled={submitting}
+            disabled={submitting || exceedsDailyLimit}
             style={{ borderRadius: '12px' }}
           >
             <Save size={16} />

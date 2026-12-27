@@ -663,6 +663,7 @@ export function App() {
               staffList={staffList}
               stages={stages}
               garmentSizes={garmentSizes}
+              factorySettings={factorySettings}
               onCreateOrder={handleCreateOrder}
               onCancel={() => setActivePage('orders')}
             />

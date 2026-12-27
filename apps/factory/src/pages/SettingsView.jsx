@@ -691,7 +691,7 @@ export function SettingsView({
             id="factory"
             icon={Building2}
             title="Factory Unit Configuration"
-            summary={`${factorySettings.factoryName || 'AthleitPRO'} · Unit ${factorySettings.unitCode || 'AP-01'}`}
+            summary={`${factorySettings.factoryName || 'AthleitPRO'} · Daily Limit: ${factorySettings.dailyCapacityUnits ?? 850} pcs/day`}
             isOpen={openSection === 'factory'}
             onToggle={() => toggleSection('factory')}
           >
@@ -718,8 +718,10 @@ export function SettingsView({
                 />
                 <Input
                   id="set-cap"
-                  label="Daily Capacity (pcs)"
+                  label="Daily Order Piece Limit (pcs/day)"
                   type="number"
+                  min={1}
+                  hint="Maximum total garment pieces allowed per day. Orders above this limit are blocked."
                   value={dailyCapacity}
                   onChange={(e) => setDailyCapacity(e.target.value)}
                 />

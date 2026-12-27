@@ -441,7 +441,8 @@ export const createOrder = createCallable('createOrder', async (request) => {
   let idempotentResult = null;
 
   await db.runTransaction(async (tx) => {
-    const [actor, idemRecord, stages, settingsSnap] = await Promise.all([
+    const dailyUsageRef = db.collection('dailyBookingUsage').doc(factoryBookingDate);
+    const [actor, idemRecord, stages, settingsSnap, dailyUsageSnap] = await Promise.all([
       resolveStaffActor(tx, db, caller),
       readIdempotencyRecord(tx, db, {
         scope: 'createOrder',
@@ -450,6 +451,7 @@ export const createOrder = createCallable('createOrder', async (request) => {
       }),
       loadOrderedStages(tx, db),
       tx.get(db.collection('factorySettings').doc('default')),
+      tx.get(dailyUsageRef),
     ]);
     const workflowVersion =
       settingsSnap.exists && Number.isInteger(settingsSnap.data()?.workflowVersion)
@@ -470,6 +472,33 @@ export const createOrder = createCallable('createOrder', async (request) => {
       throw new HttpsError(
         'failed-precondition',
         'Workflow stages are not initialized. Run bootstrap first.'
+      );
+    }
+
+    let currentBookedPieces = 0;
+    if (dailyUsageSnap.exists) {
+      currentBookedPieces = Number(dailyUsageSnap.data()?.totalPieces) || 0;
+    } else {
+      const [activeDaySnap, archivedDaySnap] = await Promise.all([
+        tx.get(db.collection('orders').where('factoryBookingDate', '==', factoryBookingDate)),
+        tx.get(db.collection('archivedOrders').where('factoryBookingDate', '==', factoryBookingDate)),
+      ]);
+      activeDaySnap.forEach((docSnap) => {
+        currentBookedPieces += Number(docSnap.data()?.totalQty) || 0;
+      });
+      archivedDaySnap.forEach((docSnap) => {
+        currentBookedPieces += Number(docSnap.data()?.totalQty) || 0;
+      });
+    }
+
+    const rawDailyLimit = settingsSnap.exists ? settingsSnap.data()?.dailyCapacityUnits : null;
+    const dailyLimit =
+      Number.isInteger(rawDailyLimit) && rawDailyLimit > 0 ? rawDailyLimit : null;
+    if (dailyLimit !== null && currentBookedPieces + totalQty > dailyLimit) {
+      const remainingPieces = Math.max(0, dailyLimit - currentBookedPieces);
+      throw new HttpsError(
+        'failed-precondition',
+        `Daily order limit exceeded for ${factoryBookingDate}. ${currentBookedPieces} / ${dailyLimit} pcs already booked (${remainingPieces} pcs remaining), and this order has ${totalQty} pcs. Update the daily order limit in Admin Settings to place this order.`
       );
     }
 
@@ -635,6 +664,15 @@ export const createOrder = createCallable('createOrder', async (request) => {
 
     // Writes begin after all reads
     numbers.persistCounters();
+    tx.set(
+      dailyUsageRef,
+      {
+        date: factoryBookingDate,
+        totalPieces: currentBookedPieces + totalQty,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
 
     if (customerMode === 'new') {
       tx.set(db.collection('customers').doc(resolvedCustomerId), {
@@ -1360,8 +1398,27 @@ export const deleteOrder = createCallable(
       orderId,
       existing.cuttingTableId
     );
+    const dailyUsageRef = existing.factoryBookingDate
+      ? db.collection('dailyBookingUsage').doc(existing.factoryBookingDate)
+      : null;
+    const dailyUsageSnap = dailyUsageRef ? await tx.get(dailyUsageRef) : null;
+
     for (const tDoc of assignedTables) {
       releaseCuttingTableInTx(tx, tDoc);
+    }
+
+    if (dailyUsageRef && dailyUsageSnap?.exists) {
+      const prevTotal = Number(dailyUsageSnap.data()?.totalPieces) || 0;
+      const nextTotal = Math.max(0, prevTotal - (Number(existing.totalQty) || 0));
+      tx.set(
+        dailyUsageRef,
+        {
+          date: existing.factoryBookingDate,
+          totalPieces: nextTotal,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
     }
 
     tx.delete(orderRef);
