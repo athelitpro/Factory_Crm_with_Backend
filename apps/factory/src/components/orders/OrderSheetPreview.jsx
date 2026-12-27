@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Printer, AlertTriangle, Loader2, Pencil, RotateCcw, Plus, Trash2 } from 'lucide-react';
+import { Printer, AlertTriangle, Loader2, Pencil, RotateCcw } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { mapOrderToSheetData } from '../../utils/orderSheetMapper';
@@ -31,22 +31,6 @@ const MANUAL_SPEC_FIELDS = [
   { key: 'trackFabric2', label: 'Track / Shorts Fabric 2' },
 ];
 
-function parseTeamSizesText(rawText = '') {
-  const sizes = {};
-  String(rawText)
-    .split(',')
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .forEach((part) => {
-      const [szRaw, qtyRaw] = part.split(/[:=\s]+/).map((s) => s.trim());
-      const qty = Number(qtyRaw);
-      if (szRaw && Number.isFinite(qty) && qty > 0) {
-        sizes[szRaw] = (sizes[szRaw] || 0) + qty;
-      }
-    });
-  return sizes;
-}
-
 export function OrderSheetPreview({ order }) {
   const iframeRef = useRef(null);
   const containerRef = useRef(null);
@@ -55,12 +39,10 @@ export function OrderSheetPreview({ order }) {
   const [scale, setScale] = useState(0.8);
   const [showManualForm, setShowManualForm] = useState(false);
   const [manualFields, setManualFields] = useState({});
-  const [manualTeams, setManualTeams] = useState([]); // [{ id, name, sizesText }]
 
   // Reset manual overrides when switching orders
   useEffect(() => {
     setManualFields({});
-    setManualTeams([]);
   }, [order?.id]);
 
   const { data: baseData, warnings: baseWarnings } = useMemo(
@@ -70,7 +52,6 @@ export function OrderSheetPreview({ order }) {
 
   const { mergedData, warnings } = useMemo(() => {
     const nextData = { ...baseData };
-    const nextWarnings = [...baseWarnings];
 
     for (const [k, v] of Object.entries(manualFields)) {
       if (typeof v === 'string' && v.trim() !== '') {
@@ -78,32 +59,8 @@ export function OrderSheetPreview({ order }) {
       }
     }
 
-    if (manualTeams.length > 0) {
-      if (manualTeams.length > 13) {
-        nextWarnings.push(
-          `You entered ${manualTeams.length} teams, but the Order Sheet template supports at most 13 teams.`
-        );
-      }
-      nextData.teams = manualTeams.slice(0, 13).map((t, idx) => {
-        const teamName = String(t.name || '').trim();
-        const sizes = parseTeamSizesText(t.sizesText);
-        if (teamName.length > 14) {
-          nextWarnings.push(
-            `Team ${idx + 1} name "${teamName}" exceeds 14 characters and may appear compressed.`
-          );
-        }
-        const sizeCount = Object.keys(sizes).length;
-        if (sizeCount > 12) {
-          nextWarnings.push(
-            `Team ${idx + 1} ("${teamName || 'Unnamed'}") has ${sizeCount} sizes; template fits up to 12 sizes per team cleanly.`
-          );
-        }
-        return { name: teamName, sizes };
-      });
-    }
-
-    return { mergedData: nextData, warnings: nextWarnings };
-  }, [baseData, baseWarnings, manualFields, manualTeams]);
+    return { mergedData: nextData, warnings: baseWarnings };
+  }, [baseData, baseWarnings, manualFields]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -154,9 +111,9 @@ export function OrderSheetPreview({ order }) {
     win.print();
   };
 
-  const hasManualEdits =
-    Object.values(manualFields).some((v) => String(v || '').trim() !== '') ||
-    manualTeams.length > 0;
+  const hasManualEdits = Object.values(manualFields).some(
+    (v) => String(v || '').trim() !== ''
+  );
 
   return (
     <div className="crm-stack" style={{ gap: 12 }}>
@@ -229,7 +186,6 @@ export function OrderSheetPreview({ order }) {
                 size="sm"
                 onClick={() => {
                   setManualFields({});
-                  setManualTeams([]);
                 }}
               >
                 <RotateCcw size={13} />
@@ -258,91 +214,6 @@ export function OrderSheetPreview({ order }) {
                 }
               />
             ))}
-          </div>
-
-          <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--color-border)' }}>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-                marginBottom: 8,
-              }}
-            >
-              <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--color-ink-primary)' }}>
-                Teams / Symbols ({manualTeams.length}/13)
-              </span>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={manualTeams.length >= 13}
-                onClick={() =>
-                  setManualTeams((prev) => [
-                    ...prev,
-                    { id: `${Date.now()}-${prev.length}`, name: '', sizesText: '' },
-                  ])
-                }
-              >
-                <Plus size={13} />
-                <span>Add Team</span>
-              </Button>
-            </div>
-
-            {manualTeams.length > 0 && (
-              <div className="crm-stack" style={{ gap: 8 }}>
-                {manualTeams.map((team, idx) => (
-                  <div
-                    key={team.id}
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'minmax(140px, 1fr) minmax(180px, 1.5fr) auto',
-                      gap: 8,
-                      alignItems: 'end',
-                    }}
-                  >
-                    <Input
-                      id={`os-team-name-${idx}`}
-                      size="sm"
-                      label={`Team ${idx + 1} Name`}
-                      placeholder="e.g. Lions"
-                      value={team.name}
-                      onChange={(e) =>
-                        setManualTeams((prev) =>
-                          prev.map((t) => (t.id === team.id ? { ...t, name: e.target.value } : t))
-                        )
-                      }
-                    />
-                    <Input
-                      id={`os-team-sizes-${idx}`}
-                      size="sm"
-                      label="Sizes (size:qty, ...)"
-                      placeholder="e.g. 44:2, 42:5, 40:3"
-                      value={team.sizesText}
-                      onChange={(e) =>
-                        setManualTeams((prev) =>
-                          prev.map((t) =>
-                            t.id === team.id ? { ...t, sizesText: e.target.value } : t
-                          )
-                        )
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="ui-icon-btn"
-                      aria-label={`Remove team ${idx + 1}`}
-                      onClick={() =>
-                        setManualTeams((prev) => prev.filter((t) => t.id !== team.id))
-                      }
-                      style={{ marginBottom: 4 }}
-                    >
-                      <Trash2 size={14} color="#b91c1c" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
         </div>
       )}
