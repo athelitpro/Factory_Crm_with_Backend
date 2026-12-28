@@ -597,6 +597,14 @@ export function App() {
       { id: 'settings', label: 'Settings', icon: Settings, section: 'INSIGHTS' },
     ];
   } else if (effectiveUser.role === 'staff') {
+    const navPermById = {
+      orders: 'orders.view',
+      'collection-line': 'cutting.view',
+      'cutting-tables': 'cutting.view',
+      production: 'production.view',
+      'order-history': 'dispatch.view',
+      reports: 'reports.view',
+    };
     const staffNavPool = [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard, section: 'WORKSPACE', badge: attentionCount },
       { id: 'orders', label: 'Orders', icon: ClipboardList, section: 'PRODUCTION' },
@@ -605,7 +613,11 @@ export function App() {
       { id: 'production', label: 'Production', icon: Factory, section: 'PRODUCTION' },
       { id: 'order-history', label: 'Order History', icon: History, section: 'RECORDS' },
       { id: 'reports', label: 'Reports', icon: BarChart3, section: 'INSIGHTS' },
-    ].filter((item) => hasModule(item.id));
+    ].filter(
+      (item) =>
+        hasModule(item.id) &&
+        (!navPermById[item.id] || hasPermission(navPermById[item.id]))
+    );
     navItems = [
       ...staffNavPool,
       { id: 'settings', label: 'Settings', icon: Settings, section: 'ACCOUNT' },
@@ -753,6 +765,8 @@ export function App() {
               stages={stages}
               customers={customers}
               cuttingTables={cuttingTables}
+              userRole={effectiveUser.role}
+              permissions={effectiveUser.permissions}
               searchQuery={searchQuery}
               onSelectOrder={(o) => setSelectedOrderId(o.id)}
               onAssignTable={handleAssignCuttingTable}
@@ -766,6 +780,8 @@ export function App() {
               orders={orders}
               stages={stages}
               customers={customers}
+              userRole={effectiveUser.role}
+              permissions={effectiveUser.permissions}
               searchQuery={searchQuery}
               onSelectOrder={(o) => setSelectedOrderId(o.id)}
               onStartCutting={handleStartCutting}
@@ -897,7 +913,8 @@ export function App() {
             garmentSizes={garmentSizes}
             cuttingTables={cuttingTables}
             orders={orders}
-            userRole={user.role}
+            userRole={effectiveUser.role}
+            permissions={effectiveUser.permissions}
             onClose={() => setSelectedOrderId(null)}
             onUpdateOrder={handleUpdateOrder}
             onMoveOrderStage={handleMoveOrderStage}

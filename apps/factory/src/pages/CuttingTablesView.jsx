@@ -21,6 +21,7 @@ import {
 } from '../../../../shared/constants';
 import {
   getCuttingStageId,
+  hasClientPermission,
   matchesOrderSearch,
   formatDateTime,
 } from '../services/crmRepository';
@@ -43,6 +44,8 @@ export function CuttingTablesView({
   orders = [],
   stages = [],
   customers = [],
+  userRole = 'staff',
+  permissions = [],
   searchQuery = '',
   onSelectOrder,
   onStartCutting,
@@ -54,6 +57,23 @@ export function CuttingTablesView({
 }) {
   const [statusFilter, setStatusFilter] = useState('All');
   const [reassignOrder, setReassignOrder] = useState(null);
+  const [busyOrderId, setBusyOrderId] = useState('');
+
+  const canStart = hasClientPermission(userRole, permissions, 'cutting.start');
+  const canPause = hasClientPermission(userRole, permissions, 'cutting.pause');
+  const canResume = hasClientPermission(userRole, permissions, 'cutting.resume');
+  const canComplete = hasClientPermission(userRole, permissions, 'cutting.complete');
+  const canAssign = hasClientPermission(userRole, permissions, 'cutting.assign');
+
+  const runTableAction = async (orderId, fn, ...args) => {
+    if (!fn || busyOrderId) return;
+    setBusyOrderId(orderId);
+    try {
+      await fn(orderId, ...args);
+    } finally {
+      setBusyOrderId('');
+    }
+  };
 
   const activeTables = cuttingTables.filter((t) => t.isActive);
   const cuttingStageId = getCuttingStageId(stages);
@@ -265,58 +285,65 @@ export function CuttingTablesView({
 
                     {/* Progress Controls */}
                     <div className="ct-card__actions">
-                      {!isInProgress && !isPaused && (
+                      {!isInProgress && !isPaused && canStart && (
                         <Button
                           variant="primary"
                           size="sm"
-                          onClick={() => onStartCutting?.(assignedOrder.id)}
+                          disabled={busyOrderId === assignedOrder.id}
+                          onClick={() => runTableAction(assignedOrder.id, onStartCutting)}
                         >
                           <Play size={13} />
                           <span>Start Cutting</span>
                         </Button>
                       )}
 
-                      {isInProgress && !isPaused && (
+                      {isInProgress && !isPaused && canPause && (
                         <Button
                           variant="secondary"
                           size="sm"
-                          onClick={() => onPauseCutting?.(assignedOrder.id)}
+                          disabled={busyOrderId === assignedOrder.id}
+                          onClick={() => runTableAction(assignedOrder.id, onPauseCutting)}
                         >
                           <Pause size={13} />
                           <span>Pause Cutting</span>
                         </Button>
                       )}
 
-                      {isPaused && (
+                      {isPaused && canResume && (
                         <Button
                           variant="primary"
                           size="sm"
-                          onClick={() => onResumeCutting?.(assignedOrder.id)}
+                          disabled={busyOrderId === assignedOrder.id}
+                          onClick={() => runTableAction(assignedOrder.id, onResumeCutting)}
                         >
                           <Play size={13} />
                           <span>Resume Cutting</span>
                         </Button>
                       )}
 
-                      {(isInProgress || isPaused) && (
+                      {(isInProgress || isPaused) && canComplete && (
                         <Button
                           variant="dark"
                           size="sm"
-                          onClick={() => onCompleteCutting?.(assignedOrder.id)}
+                          disabled={busyOrderId === assignedOrder.id}
+                          onClick={() => runTableAction(assignedOrder.id, onCompleteCutting)}
                         >
                           <CheckCircle2 size={13} />
                           <span>Complete Cutting</span>
                         </Button>
                       )}
 
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setReassignOrder(assignedOrder)}
-                      >
-                        <ArrowLeftRight size={13} />
-                        <span>Reassign Table</span>
-                      </Button>
+                      {canAssign && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={busyOrderId === assignedOrder.id}
+                          onClick={() => setReassignOrder(assignedOrder)}
+                        >
+                          <ArrowLeftRight size={13} />
+                          <span>Reassign Table</span>
+                        </Button>
+                      )}
                     </div>
                   </div>
                 ) : isMaintenance ? (
@@ -353,14 +380,16 @@ export function CuttingTablesView({
       )}
 
       <AssignCuttingTableModal
-        open={Boolean(reassignOrder)}
+        open={Boolean(reassignOrder) && canAssign}
         order={reassignOrder}
         cuttingTables={cuttingTables}
         orders={orders}
         isReassign={true}
-        onClose={() => setReassignOrder(null)}
-        onConfirm={(orderId, newTableId) => {
-          onReassignTable?.(orderId, newTableId);
+        onClose={() => {
+          if (!busyOrderId) setReassignOrder(null);
+        }}
+        onConfirm={async (orderId, newTableId) => {
+          await runTableAction(orderId, onReassignTable, newTableId);
           setReassignOrder(null);
         }}
       />

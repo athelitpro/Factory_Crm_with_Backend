@@ -8,6 +8,7 @@ import { AssignCuttingTableModal } from '../components/cutting/AssignCuttingTabl
 import { CUTTING_TABLE_STATUSES } from '../../../../shared/constants';
 import {
   getCuttingStageId,
+  hasClientPermission,
   matchesOrderSearch,
   formatDateTime,
 } from '../services/crmRepository';
@@ -17,12 +18,16 @@ export function CollectionLineView({
   stages = [],
   customers = [],
   cuttingTables = [],
+  userRole = 'staff',
+  permissions = [],
   searchQuery = '',
   onSelectOrder,
   onAssignTable,
   onNavigate,
 }) {
   const [assignOrder, setAssignOrder] = useState(null);
+  const [assigning, setAssigning] = useState(false);
+  const canAssignTable = hasClientPermission(userRole, permissions, 'cutting.assign');
 
   const cuttingStageId = getCuttingStageId(stages);
   const unassignedCuttingOrders = orders.filter(
@@ -141,14 +146,19 @@ export function CollectionLineView({
                       <Badge tone="neutral">{order.cuttingStatus || 'Pending'}</Badge>
                     </td>
                     <td style={{ textAlign: 'right' }}>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onClick={() => setAssignOrder(order)}
-                      >
-                        <Scissors size={14} />
-                        <span>Assign Cutting Table</span>
-                      </Button>
+                      {canAssignTable ? (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={assigning}
+                          onClick={() => setAssignOrder(order)}
+                        >
+                          <Scissors size={14} />
+                          <span>Assign Cutting Table</span>
+                        </Button>
+                      ) : (
+                        <span style={{ fontSize: 12, color: 'var(--color-ink-muted)' }}>View only</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -159,15 +169,23 @@ export function CollectionLineView({
       )}
 
       <AssignCuttingTableModal
-        open={Boolean(assignOrder)}
+        open={Boolean(assignOrder) && canAssignTable}
         order={assignOrder}
         cuttingTables={cuttingTables}
         orders={orders}
         isReassign={false}
-        onClose={() => setAssignOrder(null)}
-        onConfirm={(orderId, tableId) => {
-          onAssignTable?.(orderId, tableId);
-          setAssignOrder(null);
+        onClose={() => {
+          if (!assigning) setAssignOrder(null);
+        }}
+        onConfirm={async (orderId, tableId) => {
+          if (assigning || !onAssignTable) return;
+          setAssigning(true);
+          try {
+            await onAssignTable(orderId, tableId);
+            setAssignOrder(null);
+          } finally {
+            setAssigning(false);
+          }
         }}
       />
     </div>

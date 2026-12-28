@@ -40,6 +40,7 @@ export function StaffView({
   const [formError, setFormError] = useState('');
   const [setupBanner, setSetupBanner] = useState('');
   const [updatingStaffId, setUpdatingStaffId] = useState('');
+  const [resettingStaffId, setResettingStaffId] = useState('');
 
   // Edit Staff & Permissions modal state
   const [editMember, setEditMember] = useState(null);
@@ -104,7 +105,8 @@ export function StaffView({
   };
 
   const handleResetPassword = async (member) => {
-    if (!onResendPasswordReset) return;
+    if (!onResendPasswordReset || resettingStaffId) return;
+    setResettingStaffId(member.id);
     try {
       const res = await onResendPasswordReset(member.id);
       setSetupBanner(
@@ -114,6 +116,8 @@ export function StaffView({
       );
     } catch {
       // Global action banner displays error from App.jsx
+    } finally {
+      setResettingStaffId('');
     }
   };
 
@@ -307,6 +311,7 @@ export function StaffView({
                             <Button
                               size="sm"
                               variant="ghost"
+                              disabled={resettingStaffId === member.id}
                               onClick={() => handleResetPassword(member)}
                               title="Trigger password reset"
                             >

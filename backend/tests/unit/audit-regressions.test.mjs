@@ -29,6 +29,7 @@ import {
   addDaysFromTodayISO,
   getTimeGreeting,
   getTodayISO,
+  hasClientPermission,
   safeMediaUrl,
 } from '../../../apps/factory/src/services/crmRepository.js';
 
@@ -486,5 +487,14 @@ describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)',
       { date: '2026-12-28', existing: 40, computed: 45 },
     ]);
     assert.deepEqual(res.skippedOrders, ['ORD-BAD']);
+  });
+
+  it('hasClientPermission grants admin all permissions and enforces granular staff permissions', () => {
+    assert.equal(hasClientPermission('admin', [], 'orders.edit'), true);
+    assert.equal(hasClientPermission('admin', null, 'dispatch.complete'), true);
+    assert.equal(hasClientPermission('staff', ['orders.view', 'cutting.start'], 'cutting.start'), true);
+    assert.equal(hasClientPermission('staff', ['orders.view', 'cutting.start'], 'orders.edit'), false);
+    assert.equal(hasClientPermission('staff', [], 'production.advance'), false);
+    assert.equal(hasClientPermission('staff', null, 'cutting.assign'), false);
   });
 });

@@ -69,6 +69,12 @@ export function isCuttingStage(stage) {
   );
 }
 
+export function hasClientPermission(userRole, permissions, permission) {
+  if (userRole === 'admin') return true;
+  if (!permission) return false;
+  return Array.isArray(permissions) && permissions.includes(permission);
+}
+
 export function getCuttingStageId(stages = []) {
   const found = stages.find(isCuttingStage);
   return found ? found.id : 'stg-cutting';

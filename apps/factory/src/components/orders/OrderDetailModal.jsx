@@ -31,6 +31,7 @@ import {
 import { extractFirebaseErrorMessage } from '../../../../../shared/firebase';
 import {
   isCuttingStage,
+  hasClientPermission,
   formatDateTime,
   safeMediaUrl,
   validateMediaFile,
@@ -76,6 +77,7 @@ export function OrderDetailModal({
   cuttingTables = [],
   orders = [],
   userRole,
+  permissions = [],
   onClose,
   onUpdateOrder,
   onMoveOrderStage,
@@ -144,6 +146,15 @@ export function OrderDetailModal({
   const currentStageStatusLabel = STAGE_STATUS_LABELS[currentStageStatus] || 'Pending';
   const assignedStaff = staffList.find((s) => s.id === assignedStaffId);
   const isAdmin = userRole === 'admin';
+  const canEditOrder = hasClientPermission(userRole, permissions, 'orders.edit');
+  const canAdvanceStage = hasClientPermission(userRole, permissions, 'production.advance');
+  const canDispatch = hasClientPermission(userRole, permissions, 'dispatch.complete');
+  const canAssignCutting = hasClientPermission(userRole, permissions, 'cutting.assign');
+  const canStartCutting = hasClientPermission(userRole, permissions, 'cutting.start');
+  const canPauseCutting = hasClientPermission(userRole, permissions, 'cutting.pause');
+  const canResumeCutting = hasClientPermission(userRole, permissions, 'cutting.resume');
+  const canCompleteCutting = hasClientPermission(userRole, permissions, 'cutting.complete');
+  const canSaveModal = canEditOrder || canAdvanceStage;
   const inCuttingStage = isCuttingStage(currentStage);
   const assignedTable = order.cuttingTableId
     ? cuttingTables.find((t) => t.id === order.cuttingTableId)
@@ -377,6 +388,19 @@ export function OrderDetailModal({
     }
   };
 
+  const handleStageStatusChange = async (targetStageStatus) => {
+    if (isBusy || !onMoveOrderStage) return;
+    setModalError('');
+    setSaving(true);
+    try {
+      await onMoveOrderStage(order.id, order.stageId, undefined, { targetStageStatus });
+    } catch (err) {
+      setModalError(extractFirebaseErrorMessage(err, 'Unable to update stage status.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleDispatch = async () => {
     if (isBusy || !onMarkDispatched) return;
     setModalError('');
@@ -444,14 +468,16 @@ export function OrderDetailModal({
             <Button variant="secondary" onClick={onClose} disabled={isBusy}>
               Cancel
             </Button>
-            <Button
-              variant="primary"
-              onClick={handleSave}
-              loading={saving}
-              disabled={isBusy}
-            >
-              Save Progress
-            </Button>
+            {canSaveModal && (
+              <Button
+                variant="primary"
+                onClick={handleSave}
+                loading={saving}
+                disabled={isBusy}
+              >
+                Save Progress
+              </Button>
+            )}
           </>
         }
       >
@@ -556,7 +582,7 @@ export function OrderDetailModal({
                 <span>
                   <strong>Next step:</strong> assign a cutting table. Cutting cannot start until a table is assigned.
                 </span>
-                {onAssignCuttingTable && (
+                {onAssignCuttingTable && canAssignCutting && (
                   <Button variant="primary" size="sm" onClick={() => setTableModalOpen(true)} disabled={isBusy}>
                     <Scissors size={13} />
                     <span>Assign Table</span>
@@ -569,22 +595,24 @@ export function OrderDetailModal({
                   <strong>Current:</strong> {currentStage?.name} · <strong>Next step:</strong> move to{' '}
                   {nextStage.name}.
                 </span>
-                <Button
-                  variant="success"
-                  size="sm"
-                  onClick={handleApproveAndMove}
-                  disabled={isBusy}
-                >
-                  <Check size={14} />
-                  <span>Approve &amp; Move to {nextStage.name}</span>
-                </Button>
+                {((inCuttingStage && assignedTable && onCompleteCutting) ? canCompleteCutting : canAdvanceStage) && (
+                  <Button
+                    variant="success"
+                    size="sm"
+                    onClick={handleApproveAndMove}
+                    disabled={isBusy}
+                  >
+                    <Check size={14} />
+                    <span>Approve &amp; Move to {nextStage.name}</span>
+                  </Button>
+                )}
               </>
             ) : (
               <>
                 <span>
                   <strong>Final stage reached:</strong> {currentStage?.name}. Ready for dispatch.
                 </span>
-                {!order.dispatchedAt && onMarkDispatched && (
+                {!order.dispatchedAt && onMarkDispatched && canDispatch && (
                   <Button
                     variant="success"
                     size="sm"
@@ -616,22 +644,22 @@ export function OrderDetailModal({
                 )}
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
-                {currentStageStatus === 'pending' && onMoveOrderStage && (
+                {currentStageStatus === 'pending' && onMoveOrderStage && canAdvanceStage && (
                   <Button
                     variant="secondary"
                     size="sm"
                     disabled={isBusy}
-                    onClick={() => onMoveOrderStage(order.id, order.stageId, undefined, { targetStageStatus: 'in_progress' })}
+                    onClick={() => handleStageStatusChange('in_progress')}
                   >
                     Mark In Progress
                   </Button>
                 )}
-                {currentStageStatus !== 'completed' && onMoveOrderStage && (
+                {currentStageStatus !== 'completed' && onMoveOrderStage && canAdvanceStage && (
                   <Button
                     variant="primary"
                     size="sm"
                     disabled={isBusy}
-                    onClick={() => onMoveOrderStage(order.id, order.stageId, undefined, { targetStageStatus: 'completed' })}
+                    onClick={() => handleStageStatusChange('completed')}
                   >
                     Mark Completed
                   </Button>
@@ -713,31 +741,31 @@ export function OrderDetailModal({
                     )}
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                    {!isCuttingInProgress && !isCuttingPaused && onStartCutting && (
+                    {!isCuttingInProgress && !isCuttingPaused && onStartCutting && canStartCutting && (
                       <Button variant="primary" size="sm" disabled={isBusy} onClick={() => runCuttingAction(onStartCutting)}>
                         <Play size={13} />
                         <span>Start Cutting</span>
                       </Button>
                     )}
-                    {isCuttingInProgress && !isCuttingPaused && onPauseCutting && (
+                    {isCuttingInProgress && !isCuttingPaused && onPauseCutting && canPauseCutting && (
                       <Button variant="secondary" size="sm" disabled={isBusy} onClick={() => runCuttingAction(onPauseCutting)}>
                         <Pause size={13} />
                         <span>Pause Cutting</span>
                       </Button>
                     )}
-                    {isCuttingPaused && onResumeCutting && (
+                    {isCuttingPaused && onResumeCutting && canResumeCutting && (
                       <Button variant="primary" size="sm" disabled={isBusy} onClick={() => runCuttingAction(onResumeCutting)}>
                         <Play size={13} />
                         <span>Resume Cutting</span>
                       </Button>
                     )}
-                    {(isCuttingInProgress || isCuttingPaused) && onCompleteCutting && (
+                    {(isCuttingInProgress || isCuttingPaused) && onCompleteCutting && canCompleteCutting && (
                       <Button variant="dark" size="sm" disabled={isBusy} onClick={() => runCuttingAction(onCompleteCutting)}>
                         <CheckCircle2 size={13} />
                         <span>Complete Cutting</span>
                       </Button>
                     )}
-                    {onReassignCuttingTable && (
+                    {onReassignCuttingTable && canAssignCutting && (
                       <Button variant="secondary" size="sm" disabled={isBusy} onClick={() => setTableModalOpen(true)}>
                         <ArrowLeftRight size={13} />
                         <span>Reassign Table</span>
@@ -750,7 +778,7 @@ export function OrderDetailModal({
                   <span style={{ fontSize: 13, color: 'var(--color-ink-secondary)' }}>
                     This order is in the Cutting stage and waiting in the Collection Line.
                   </span>
-                  {onAssignCuttingTable && (
+                  {onAssignCuttingTable && canAssignCutting && (
                     <Button variant="primary" size="sm" disabled={isBusy} onClick={() => setTableModalOpen(true)}>
                       <Scissors size={13} />
                       <span>Assign Cutting Table</span>
@@ -803,29 +831,31 @@ export function OrderDetailModal({
               <span className="ui-field__label" style={{ margin: 0 }}>
                 Size Breakdown &amp; Quantity ({resolvedTotalQty.toLocaleString()} pcs)
               </span>
-              <Button
-                type="button"
-                variant={editingQty ? 'primary' : 'secondary'}
-                size="sm"
-                onClick={() => setEditingQty((v) => !v)}
-              >
-                {editingQty ? (
-                  <>
-                    <Check size={14} />
-                    <span>Done Editing Qty</span>
-                  </>
-                ) : grandTotal > 0 ? (
-                  <>
-                    <Pencil size={13} />
-                    <span>Edit / Add Quantity</span>
-                  </>
-                ) : (
-                  <>
-                    <Plus size={14} />
-                    <span>Add Quantity</span>
-                  </>
-                )}
-              </Button>
+              {canEditOrder && (
+                <Button
+                  type="button"
+                  variant={editingQty ? 'primary' : 'secondary'}
+                  size="sm"
+                  onClick={() => setEditingQty((v) => !v)}
+                >
+                  {editingQty ? (
+                    <>
+                      <Check size={14} />
+                      <span>Done Editing Qty</span>
+                    </>
+                  ) : grandTotal > 0 ? (
+                    <>
+                      <Pencil size={13} />
+                      <span>Edit / Add Quantity</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus size={14} />
+                      <span>Add Quantity</span>
+                    </>
+                  )}
+                </Button>
+              )}
             </div>
 
             <div className="size-matrix-wrap">
@@ -949,20 +979,22 @@ export function OrderDetailModal({
                           {img.label}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        className="ui-icon-btn"
-                        disabled={isBusy}
-                        onClick={() => handleRemoveImage(img)}
-                        aria-label={`Remove ${img.label}`}
-                      >
-                        <X size={14} />
-                      </button>
+                      {canEditOrder && (
+                        <button
+                          type="button"
+                          className="ui-icon-btn"
+                          disabled={isBusy}
+                          onClick={() => handleRemoveImage(img)}
+                          aria-label={`Remove ${img.label}`}
+                        >
+                          <X size={14} />
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
               )}
-              {orderImages.length < 3 && (
+              {orderImages.length < 3 && canEditOrder && (
                 <label
                   htmlFor="od-design-upload"
                   style={{
@@ -1061,6 +1093,7 @@ export function OrderDetailModal({
                   id="order-attention-toggle"
                   type="checkbox"
                   checked={attentionFlag}
+                  disabled={!canEditOrder}
                   onChange={(e) => setAttentionFlag(e.target.checked)}
                 />
                 <AlertTriangle size={14} color={attentionFlag ? '#b45309' : '#64748b'} />
@@ -1077,6 +1110,7 @@ export function OrderDetailModal({
               id="order-customer-note"
               className="ui-input ui-textarea"
               value={customerNote}
+              readOnly={!canEditOrder}
               onChange={(e) => setCustomerNote(e.target.value)}
               placeholder="Visible to customer in their portal..."
             />
