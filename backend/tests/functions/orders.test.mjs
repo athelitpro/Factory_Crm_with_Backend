@@ -684,4 +684,112 @@ describe('Orders Lifecycle, Counters, Attachments & Projections', () => {
       'Authorized note change'
     );
   });
+
+  it('end-to-end lifecycle: create, edit, cut, advance, and dispatch', async () => {
+    await signInAsAdmin();
+    await callFn('updateFactorySettings', { dailyCapacityUnits: 200 });
+    const bookingDate = futureIstDate(1);
+    const dueDate = futureIstDate(8);
+
+    // 1. Create
+    const created = await callFn('createOrder', {
+      customerMode: 'existing',
+      customerId: 'cust-1',
+      productTypes: ['T-shirt'],
+      title: 'E2E Lifecycle Jersey',
+      factoryBookingDate: bookingDate,
+      dueDate,
+      sizeGrid: { half: { 40: 20 }, full: {} },
+    });
+    assert.ok(created.orderId);
+    assert.equal(
+      (await adminDb.collection('dailyBookingUsage').doc(bookingDate).get()).data().totalPieces,
+      20
+    );
+
+    // 2. Edit
+    await callFn('updateOrder', {
+      orderId: created.orderId,
+      patch: {
+        sizeGrid: { half: { 40: 25, 42: 5 }, full: {} },
+        customerNote: 'Updated qty to 30',
+      },
+    });
+    const afterEdit = (await adminDb.collection('orders').doc(created.orderId).get()).data();
+    assert.equal(afterEdit.totalQty, 30);
+    assert.equal(afterEdit.customerNote, 'Updated qty to 30');
+    assert.equal(
+      (await adminDb.collection('dailyBookingUsage').doc(bookingDate).get()).data().totalPieces,
+      30
+    );
+    assert.equal(
+      (await adminDb.collection('customerOrders').doc(created.orderId).get()).data().totalQty,
+      30
+    );
+
+    // 3. Cut (move to Cutting -> assign table -> start -> pause -> resume -> complete)
+    await callFn('moveOrderStage', {
+      orderId: created.orderId,
+      targetStageId: 'stg-cutting',
+    });
+    await callFn('assignCuttingTable', {
+      orderId: created.orderId,
+      tableId: 'tbl-01',
+    });
+    await callFn('startCutting', { orderId: created.orderId });
+    await callFn('pauseCutting', { orderId: created.orderId });
+    await callFn('resumeCutting', { orderId: created.orderId });
+    await callFn('completeCutting', { orderId: created.orderId });
+
+    const afterCut = (await adminDb.collection('orders').doc(created.orderId).get()).data();
+    assert.equal(afterCut.stageId, 'stg-designing');
+    assert.equal(afterCut.cuttingTableId, null);
+    assert.equal(
+      (await adminDb.collection('cuttingTables').doc('tbl-01').get()).data().status,
+      'Available'
+    );
+
+    // 4. Advance to final stage
+    const remainingStages = [
+      'stg-export',
+      'stg-printing',
+      'stg-fuzing',
+      'stg-shorting',
+      'stg-on-machine',
+      'stg-finishing',
+      'stg-iron',
+      'stg-packaging',
+      'stg-ready-for-despatch',
+      'stg-despatch',
+    ];
+    for (const stgId of remainingStages) {
+      await callFn('moveOrderStage', {
+        orderId: created.orderId,
+        targetStageId: stgId,
+      });
+    }
+    assert.equal(
+      (await adminDb.collection('orders').doc(created.orderId).get()).data().stageId,
+      'stg-despatch'
+    );
+
+    // 5. Dispatch
+    const dispatched = await callFn('markOrderDispatched', { orderId: created.orderId });
+    assert.equal(dispatched.orderId, created.orderId);
+    assert.equal((await adminDb.collection('orders').doc(created.orderId).get()).exists, false);
+
+    const archivedSnap = await adminDb.collection('archivedOrders').doc(created.orderId).get();
+    assert.ok(archivedSnap.exists);
+    assert.equal(archivedSnap.data().totalQty, 30);
+    assert.equal(archivedSnap.data().factoryBookingDate, bookingDate);
+
+    const projSnap = await adminDb.collection('customerOrders').doc(created.orderId).get();
+    assertStrictCustomerProjection(projSnap.data(), 'dispatched');
+
+    // Dispatched order remains counted in dailyBookingUsage for its factoryBookingDate
+    assert.equal(
+      (await adminDb.collection('dailyBookingUsage').doc(bookingDate).get()).data().totalPieces,
+      30
+    );
+  });
 });

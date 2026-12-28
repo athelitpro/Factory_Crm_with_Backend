@@ -306,6 +306,9 @@ describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)',
       nowMs: baseMs + 61_000,
     });
     afterWindow.persist();
+    const persisted = db.store.get('rateLimits/cust_msg_cust-1');
+    assert.ok(persisted?.expiresAt instanceof Date);
+    assert.ok(persisted.expiresAt.getTime() > baseMs + 61_000);
   });
 
   it('resolveStaffActor rejects missing, disabled, and role-mismatched staff docs', async () => {
@@ -384,8 +387,9 @@ describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)',
     const referenced = collectReferencedStoragePaths([
       { images: [{ storagePath: 'orders/ORD-1/images/keep.png' }], documents: [] },
       { images: [], documents: [{ storagePath: 'orders/ORD-2/documents/spec.pdf' }] },
+      { designImageMeta: { storagePath: 'orders/ORD-3/images/hero.webp' } },
     ]);
-    assert.equal(referenced.size, 2);
+    assert.equal(referenced.size, 3);
 
     const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
     const orphans = findOrphanedStoragePaths({
@@ -394,6 +398,7 @@ describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)',
       storageFiles: [
         { name: 'orders/ORD-1/images/keep.png', timeCreated: '2026-12-01T00:00:00.000Z' },
         { name: 'orders/ORD-2/documents/spec.pdf', timeCreated: '2026-12-01T00:00:00.000Z' },
+        { name: 'orders/ORD-3/images/hero.webp', timeCreated: '2026-12-01T00:00:00.000Z' },
         { name: 'orders/ORD-1/images/recent-upload.png', timeCreated: '2026-12-20T06:00:00.000Z' },
         { name: 'orders/ORD-1/images/stale-orphan.png', timeCreated: '2026-12-18T00:00:00.000Z' },
         { name: 'exports/report.csv', timeCreated: '2026-12-01T00:00:00.000Z' },

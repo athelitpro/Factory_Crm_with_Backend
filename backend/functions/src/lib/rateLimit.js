@@ -41,6 +41,7 @@ export async function enforceRateLimit(
         windowStartMs,
         count,
         updatedAt: new Date(nowMs).toISOString(),
+        expiresAt: new Date(windowStartMs + windowMs * 2),
       });
     },
   };

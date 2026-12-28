@@ -6,9 +6,12 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
+  startAfter,
   where,
 } from 'firebase/firestore';
 import {
@@ -269,6 +272,8 @@ export function subscribeCustomerAuth(onUser, onAuthError) {
   };
 }
 
+export const CUSTOMER_ORDERS_PAGE_SIZE = 200;
+
 export function subscribeCustomerPortalData(
   customerId,
   { onOrders, onStages, onLoadingChange, onError }
@@ -293,7 +298,8 @@ export function subscribeCustomerPortalData(
   const ordersQuery = query(
     collection(db, FIRESTORE_COLLECTIONS.CUSTOMER_ORDERS),
     where('customerId', '==', customerId),
-    orderBy('createdAt', 'desc')
+    orderBy('createdAt', 'desc'),
+    limit(CUSTOMER_ORDERS_PAGE_SIZE)
   );
 
   const stagesQuery = query(
@@ -340,6 +346,28 @@ export function subscribeCustomerPortalData(
   return () => {
     unsubOrders();
     unsubStages();
+  };
+}
+
+export async function fetchOlderCustomerOrders(
+  customerId,
+  lastCreatedAt,
+  pageSize = CUSTOMER_ORDERS_PAGE_SIZE
+) {
+  if (!db || !customerId || !lastCreatedAt) return { items: [], hasMore: false };
+  const snap = await getDocs(
+    query(
+      collection(db, FIRESTORE_COLLECTIONS.CUSTOMER_ORDERS),
+      where('customerId', '==', customerId),
+      orderBy('createdAt', 'desc'),
+      startAfter(lastCreatedAt),
+      limit(pageSize)
+    )
+  );
+  const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  return {
+    items,
+    hasMore: snap.docs.length >= pageSize,
   };
 }
 

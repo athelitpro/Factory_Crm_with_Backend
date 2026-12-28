@@ -39,6 +39,9 @@ import { DEFAULT_STAGES, GARMENT_SIZES, MEDIA_LIMITS, STAFF_DEPARTMENTS } from '
 import { validateMediaFile } from './crmRepository';
 
 export const AUDIT_LOGS_PAGE_SIZE = 200;
+export const ORDERS_PAGE_SIZE = 500;
+export const CUSTOMERS_PAGE_SIZE = 500;
+export const STAFF_PAGE_SIZE = 200;
 
 function mapFirebaseAuthUser(fbUser, claims = {}) {
   const role = claims.role;
@@ -221,12 +224,16 @@ export function subscribeFactoryWorkspace(role, handlers) {
 
   unsubs.push(
     onSnapshot(
-      collection(db, FIRESTORE_COLLECTIONS.ORDERS),
+      query(
+        collection(db, FIRESTORE_COLLECTIONS.ORDERS),
+        orderBy('createdAt', 'desc'),
+        limit(ORDERS_PAGE_SIZE)
+      ),
       (snap) => {
         const items = snap.docs
           .map((d) => ({ id: d.id, ...d.data() }))
           .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
-        handlers.onOrders?.(items);
+        handlers.onOrders?.(items, snap.docs.length >= ORDERS_PAGE_SIZE);
         markReady('orders');
       },
       (err) => {
@@ -299,12 +306,16 @@ export function subscribeFactoryWorkspace(role, handlers) {
   if (role === 'admin') {
     unsubs.push(
       onSnapshot(
-        collection(db, FIRESTORE_COLLECTIONS.CUSTOMERS),
+        query(
+          collection(db, FIRESTORE_COLLECTIONS.CUSTOMERS),
+          orderBy('name', 'asc'),
+          limit(CUSTOMERS_PAGE_SIZE)
+        ),
         (snap) => {
           const items = snap.docs
             .map((d) => ({ id: d.id, ...d.data() }))
             .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
-          handlers.onCustomers?.(items);
+          handlers.onCustomers?.(items, snap.docs.length >= CUSTOMERS_PAGE_SIZE);
           markReady('customers');
         },
         (err) => {
@@ -316,12 +327,16 @@ export function subscribeFactoryWorkspace(role, handlers) {
 
     unsubs.push(
       onSnapshot(
-        collection(db, FIRESTORE_COLLECTIONS.STAFF),
+        query(
+          collection(db, FIRESTORE_COLLECTIONS.STAFF),
+          orderBy('name', 'asc'),
+          limit(STAFF_PAGE_SIZE)
+        ),
         (snap) => {
           const items = snap.docs
             .map((d) => ({ id: d.id, ...d.data() }))
             .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
-          handlers.onStaffList?.(items);
+          handlers.onStaffList?.(items, snap.docs.length >= STAFF_PAGE_SIZE);
           markReady('staffList');
         },
         (err) => {
@@ -402,6 +417,44 @@ export async function fetchOlderAuditLogs(lastTimestamp, pageSize = AUDIT_LOGS_P
     )
   );
   const items = snap.docs.map((d) => ({ auditId: d.id, ...d.data() }));
+  return {
+    items,
+    hasMore: snap.docs.length >= pageSize,
+  };
+}
+
+export async function fetchMoreOrders(lastCreatedAt, pageSize = ORDERS_PAGE_SIZE) {
+  if (!db || !lastCreatedAt) {
+    return { items: [], hasMore: false };
+  }
+  const snap = await getDocs(
+    query(
+      collection(db, FIRESTORE_COLLECTIONS.ORDERS),
+      orderBy('createdAt', 'desc'),
+      startAfter(lastCreatedAt),
+      limit(pageSize)
+    )
+  );
+  const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  return {
+    items,
+    hasMore: snap.docs.length >= pageSize,
+  };
+}
+
+export async function fetchMoreCustomers(lastName, pageSize = CUSTOMERS_PAGE_SIZE) {
+  if (!db || !lastName) {
+    return { items: [], hasMore: false };
+  }
+  const snap = await getDocs(
+    query(
+      collection(db, FIRESTORE_COLLECTIONS.CUSTOMERS),
+      orderBy('name', 'asc'),
+      startAfter(lastName),
+      limit(pageSize)
+    )
+  );
+  const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   return {
     items,
     hasMore: snap.docs.length >= pageSize,

@@ -378,12 +378,10 @@ export const deleteWorkflowStage = createCallable('deleteWorkflowStage', { maxIn
 
   await db.runTransaction(async (tx) => {
     const actor = await resolveStaffActor(tx, db, caller);
-    const [stages, affectedSnap, tablesSnap] = await Promise.all([
+    const [stages, affectedSnap] = await Promise.all([
       loadOrderedStages(tx, db),
       tx.get(db.collection('orders').where('stageId', '==', stageId)),
-      tx.get(db.collection('cuttingTables')),
     ]);
-    await bumpWorkflowVersion(tx, db, now);
 
     const idx = stages.findIndex((s) => s.id === stageId);
     if (idx < 0) {
@@ -403,7 +401,22 @@ export const deleteWorkflowStage = createCallable('deleteWorkflowStage', { maxIn
     fallbackStageId = fallbackStage.id;
 
     const ordersToMigrate = affectedSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    const cuttingTables = tablesSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    let cuttingTables = [];
+    if (isCuttingStage(removedStage)) {
+      const tableIds = Array.from(
+        new Set(ordersToMigrate.map((o) => o.cuttingTableId).filter(Boolean))
+      );
+      if (tableIds.length > 0) {
+        const tableSnaps = await Promise.all(
+          tableIds.map((tid) => tx.get(db.collection('cuttingTables').doc(tid)))
+        );
+        cuttingTables = tableSnaps
+          .filter((s) => s.exists)
+          .map((s) => ({ id: s.id, ...s.data() }));
+      }
+    }
+
+    await bumpWorkflowVersion(tx, db, now);
     const plan = isCuttingStage(removedStage)
       ? planOrderStageMigration(ordersToMigrate, cuttingTables, fallbackStage.id, now)
       : planOrderStageMigration(ordersToMigrate, [], fallbackStage.id, now);
@@ -480,19 +493,35 @@ export const resetWorkflowStages = createCallable('resetWorkflowStages', { maxIn
   let overflowOrderUpdates = [];
   let overflowTableReleases = [];
 
+  // Pre-read stage IDs outside the transaction to avoid scanning all orders inside runTransaction
+  const candidateOrdersSnap = await db.collection('orders').select('stageId').get();
+  const invalidOrderIds = candidateOrdersSnap.docs
+    .filter((d) => !defaultIds.has(d.data()?.stageId))
+    .map((d) => d.id);
+
   await db.runTransaction(async (tx) => {
     const actor = await resolveStaffActor(tx, db, caller);
-    const [existingStages, allOrdersSnap, tablesSnap] = await Promise.all([
+    const [existingStages, invalidOrderSnaps] = await Promise.all([
       loadOrderedStages(tx, db),
-      tx.get(db.collection('orders')),
-      tx.get(db.collection('cuttingTables')),
+      Promise.all(invalidOrderIds.map((oid) => tx.get(db.collection('orders').doc(oid)))),
     ]);
-    await bumpWorkflowVersion(tx, db, now);
 
-    const invalidOrders = allOrdersSnap.docs
-      .map((d) => ({ id: d.id, ...d.data() }))
-      .filter((o) => !defaultIds.has(o.stageId));
-    const cuttingTables = tablesSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const invalidOrders = invalidOrderSnaps
+      .filter((s) => s.exists && !defaultIds.has(s.data()?.stageId))
+      .map((s) => ({ id: s.id, ...s.data() }));
+
+    const tableIds = Array.from(
+      new Set(invalidOrders.map((o) => o.cuttingTableId).filter(Boolean))
+    );
+    const tableSnaps =
+      tableIds.length > 0
+        ? await Promise.all(tableIds.map((tid) => tx.get(db.collection('cuttingTables').doc(tid))))
+        : [];
+    const cuttingTables = tableSnaps
+      .filter((s) => s.exists)
+      .map((s) => ({ id: s.id, ...s.data() }));
+
+    await bumpWorkflowVersion(tx, db, now);
     const plan = planOrderStageMigration(invalidOrders, cuttingTables, defaultFirstId, now);
 
     const removedStageCount = existingStages.filter((s) => !defaultIds.has(s.id)).length;

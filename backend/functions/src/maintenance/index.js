@@ -16,6 +16,12 @@ export function collectReferencedStoragePaths(orderDocs = []) {
         referenced.add(img.storagePath);
       }
     }
+    if (
+      typeof order.designImageMeta?.storagePath === 'string' &&
+      order.designImageMeta.storagePath.startsWith('orders/')
+    ) {
+      referenced.add(order.designImageMeta.storagePath);
+    }
     for (const doc of order.documents || []) {
       if (typeof doc?.storagePath === 'string' && doc.storagePath.startsWith('orders/')) {
         referenced.add(doc.storagePath);
@@ -61,9 +67,10 @@ export const cleanupOrphanedStorageFiles = onSchedule(
   },
   async () => {
     const db = getFirestore();
+    const dryRun = process.env.STORAGE_CLEANUP_APPLY !== 'true';
     const [ordersSnap, archivedSnap] = await Promise.all([
-      db.collection('orders').select('images', 'documents').get(),
-      db.collection('archivedOrders').select('images', 'documents').get(),
+      db.collection('orders').select('images', 'documents', 'designImageMeta').get(),
+      db.collection('archivedOrders').select('images', 'documents', 'designImageMeta').get(),
     ]);
 
     const referencedPaths = collectReferencedStoragePaths([
@@ -72,34 +79,51 @@ export const cleanupOrphanedStorageFiles = onSchedule(
     ]);
 
     const bucket = getStorage().bucket(getStorageBucketName());
-    const [files] = await bucket.getFiles({ prefix: 'orders/' });
+    const storageFiles = [];
+    let pageToken;
+    do {
+      const [files, nextQuery] = await bucket.getFiles({
+        prefix: 'orders/',
+        maxResults: 500,
+        autoPaginate: false,
+        ...(pageToken ? { pageToken } : {}),
+      });
+      for (const f of files) {
+        storageFiles.push({
+          name: f.name,
+          timeCreated: f.metadata?.timeCreated || f.metadata?.updated || null,
+        });
+      }
+      pageToken = nextQuery?.pageToken;
+    } while (pageToken);
+
     const nowMs = Date.now();
     const orphanPaths = findOrphanedStoragePaths({
-      storageFiles: files.map((f) => ({
-        name: f.name,
-        timeCreated: f.metadata?.timeCreated || f.metadata?.updated || null,
-      })),
+      storageFiles,
       referencedPaths,
       nowMs,
     });
 
     let deletedCount = 0;
-    for (let i = 0; i < orphanPaths.length; i += 25) {
-      const slice = orphanPaths.slice(i, i + 25);
-      const results = await Promise.all(
-        slice.map((path) =>
-          bucket
-            .file(path)
-            .delete({ ignoreNotFound: true })
-            .then(() => true)
-            .catch(() => false)
-        )
-      );
-      deletedCount += results.filter(Boolean).length;
+    if (!dryRun) {
+      for (let i = 0; i < orphanPaths.length; i += 25) {
+        const slice = orphanPaths.slice(i, i + 25);
+        const results = await Promise.all(
+          slice.map((path) =>
+            bucket
+              .file(path)
+              .delete({ ignoreNotFound: true })
+              .then(() => true)
+              .catch(() => false)
+          )
+        );
+        deletedCount += results.filter(Boolean).length;
+      }
     }
 
     logger.info('cleanupOrphanedStorageFiles_completed', {
-      scannedCount: files.length,
+      dryRun,
+      scannedCount: storageFiles.length,
       referencedCount: referencedPaths.size,
       orphanCandidates: orphanPaths.length,
       deletedCount,
