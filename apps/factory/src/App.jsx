@@ -796,9 +796,14 @@ export function App() {
           {currentNav.id === 'reports' && hasModule('reports') && hasPermission('reports.view') && (
             <ReportsView
               orders={orders}
+              archivedOrders={archivedOrders}
               stages={stages}
               customers={customers}
               staffList={staffList}
+              cuttingTables={cuttingTables}
+              factorySettings={factorySettings}
+              onSelectOrder={(o) => setSelectedOrderId(o.id)}
+              onNavigate={setActivePage}
             />
           )}
 
