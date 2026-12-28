@@ -452,33 +452,6 @@ export function OrdersView({
             </button>
           </div>
         </div>
-
-        <div className="ord-dispatch-filters">
-          <div style={{ minWidth: 210, flex: '1 1 210px' }}>
-            <Input
-              id="orders-search"
-              size="sm"
-              icon={Search}
-              placeholder="Search party, order no., designer..."
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-            />
-          </div>
-          <select
-            aria-label="Filter by party"
-            className="ui-select ui-select--sm"
-            value={filterParty}
-            onChange={(e) => setFilterParty(e.target.value)}
-            style={{ width: 'auto', minWidth: 160 }}
-          >
-            <option value="all">All Parties ({orders.length})</option>
-            {partyNames.map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
-        </div>
       </div>
 
       {/* Summary Strip */}
