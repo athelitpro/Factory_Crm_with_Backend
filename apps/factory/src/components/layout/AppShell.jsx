@@ -120,23 +120,6 @@ export function AppShell({
                 <span>New order</span>
               </button>
             )}
-
-            {showSearch && (
-              <button
-                type="button"
-                className="app-sidebar__search"
-                onClick={() => {
-                  setMobileOpen(false);
-                  searchInputRef.current?.focus();
-                }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                  <Search size={14} />
-                  <span>Search</span>
-                </span>
-                <span className="kbd-chip">Ctrl K</span>
-              </button>
-            )}
           </div>
 
           <nav className="app-sidebar__nav" aria-label="Primary navigation">
