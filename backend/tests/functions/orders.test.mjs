@@ -591,4 +591,57 @@ describe('Orders Lifecycle, Counters, Attachments & Projections', () => {
     assert.equal(existingAfterEdit.workflowVersion, 1);
     assert.equal(existingAfterEdit.workflowStagesSnapshot.length, 13);
   });
+
+  it('updateOrder enforces dailyCapacityUnits and updates dailyBookingUsage on qty and date changes', async () => {
+    await signInAsAdmin();
+    await callFn('updateFactorySettings', { dailyCapacityUnits: 50 });
+
+    const day1 = futureIstDate(4);
+    const day2 = futureIstDate(5);
+
+    const ordA = await callFn('createOrder', {
+      customerMode: 'existing',
+      customerId: 'cust-1',
+      productTypes: ['T-shirt'],
+      factoryBookingDate: day1,
+      dueDate: futureIstDate(10),
+      sizeGrid: { half: { 40: 30 }, full: {} },
+    });
+
+    // Updating qty from 30 -> 60 exceeds daily limit 50 on day1
+    await assertHttpsError(
+      callFn('updateOrder', {
+        orderId: ordA.orderId,
+        patch: { sizeGrid: { half: { 40: 60 }, full: {} } },
+      }),
+      'failed-precondition'
+    );
+
+    // Updating qty from 30 -> 45 succeeds and updates dailyBookingUsage[day1] to 45
+    await callFn('updateOrder', {
+      orderId: ordA.orderId,
+      patch: { sizeGrid: { half: { 40: 45 }, full: {} } },
+    });
+    assert.equal(
+      (await adminDb.collection('dailyBookingUsage').doc(day1).get()).data().totalPieces,
+      45
+    );
+
+    // Moving order to day2 with qty 40 updates day1 -> 0 and day2 -> 40
+    await callFn('updateOrder', {
+      orderId: ordA.orderId,
+      patch: {
+        factoryBookingDate: day2,
+        sizeGrid: { half: { 40: 40 }, full: {} },
+      },
+    });
+    assert.equal(
+      (await adminDb.collection('dailyBookingUsage').doc(day1).get()).data().totalPieces,
+      0
+    );
+    assert.equal(
+      (await adminDb.collection('dailyBookingUsage').doc(day2).get()).data().totalPieces,
+      40
+    );
+  });
 });

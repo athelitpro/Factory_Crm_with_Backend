@@ -285,7 +285,7 @@ export function AppShell({
               </label>
             )}
 
-            {user?.role === 'admin' && onNewOrder && (
+            {onNewOrder && (
               <button
                 type="button"
                 className="app-sidebar__new-btn"

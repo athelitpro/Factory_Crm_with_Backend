@@ -24,6 +24,7 @@ import {
   findOrphanedStoragePaths,
 } from '../../functions/src/maintenance/index.js';
 import { analyzeIntegritySnapshot } from '../../scripts/verify-integrity.js';
+import { computeDailyUsageFromOrders } from '../../scripts/recalculate-daily-usage.js';
 import {
   addDaysFromTodayISO,
   getTimeGreeting,
@@ -81,7 +82,7 @@ function createMockDb(seed = {}) {
 }
 
 describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)', () => {
-  it('exports all 34 expected Firebase Functions (cleanupOrphanedStorageFiles deferred)', () => {
+  it('exports all 36 expected Firebase Functions (cleanupOrphanedStorageFiles deferred)', () => {
     const expected = [
       'healthCheck',
       'claimCustomerAccess',
@@ -113,8 +114,10 @@ describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)',
       'createStaffAccount',
       'updateStaffAccount',
       'resendStaffPasswordSetupEmail',
+      'updateOwnProfile',
       'updateFactorySettings',
       'updateGarmentSizes',
+      'updateStaffDepartments',
       'sendCustomerMessage',
       'markMessageReviewed',
     ];
@@ -449,5 +452,31 @@ describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)',
     assert.match(stRules, /'image\/png'.*'image\/jpeg'.*'image\/webp'/);
     assert.match(stRules, /5 \* 1024 \* 1024/);
     assert.match(stRules, /10 \* 1024 \* 1024/);
+  });
+
+  it('computeDailyUsageFromOrders counts active and dispatched orders by factoryBookingDate and detects diffs', () => {
+    const res = computeDailyUsageFromOrders({
+      orders: [
+        { id: 'ORD-1', factoryBookingDate: '2026-12-28', totalQty: 30 },
+        { id: 'ORD-2', factoryBookingDate: '2026-12-29', totalQty: 20 },
+        { id: 'ORD-BAD', factoryBookingDate: '', totalQty: 99 },
+      ],
+      archivedOrders: [
+        { id: 'ORD-0', factoryBookingDate: '2026-12-28', totalQty: 15 },
+      ],
+      existingUsageDocs: [
+        { id: '2026-12-28', date: '2026-12-28', totalPieces: 40 },
+        { id: '2026-12-29', date: '2026-12-29', totalPieces: 20 },
+      ],
+    });
+
+    assert.deepEqual(res.totalsByDate, {
+      '2026-12-28': 45,
+      '2026-12-29': 20,
+    });
+    assert.deepEqual(res.diffs, [
+      { date: '2026-12-28', existing: 40, computed: 45 },
+    ]);
+    assert.deepEqual(res.skippedOrders, ['ORD-BAD']);
   });
 });

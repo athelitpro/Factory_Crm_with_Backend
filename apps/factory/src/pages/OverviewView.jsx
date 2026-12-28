@@ -122,18 +122,18 @@ export function OverviewView({
       <button
         type="button"
         className="cmd-hero-banner"
-        onClick={() => (isAdmin && onNewOrder ? onNewOrder() : onNavigate('production'))}
+        onClick={() => (onNewOrder ? onNewOrder() : onNavigate('production'))}
       >
         <div className="cmd-hero-banner__left">
           <span className="cmd-hero-banner__plus" aria-hidden="true">
-            {isAdmin ? <Plus size={22} /> : <Factory size={22} />}
+            {onNewOrder ? <Plus size={22} /> : <Factory size={22} />}
           </span>
           <div>
             <div className="cmd-hero-banner__title">
-              {isAdmin ? 'Enter a new order' : 'Open production floor board'}
+              {onNewOrder ? 'Enter a new order' : 'Open production floor board'}
             </div>
             <div className="cmd-hero-banner__desc">
-              {isAdmin
+              {onNewOrder
                 ? 'Customer, items, quantity & due date in one flow.'
                 : 'Move active orders through manufacturing stages.'}
             </div>

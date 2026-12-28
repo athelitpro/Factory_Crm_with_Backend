@@ -226,6 +226,32 @@ function releaseCuttingTableInTx(tx, tableDoc) {
   });
 }
 
+/**
+ * Reads booked piece count for a given factoryBookingDate, falling back to
+ * summing active `orders` + dispatched `archivedOrders` when `dailyBookingUsage`
+ * has not been materialized yet.
+ */
+async function readDailyBookedPieces(tx, db, dateKey, prefetchedSnap = null) {
+  if (!dateKey) return 0;
+  const usageSnap =
+    prefetchedSnap ?? (await tx.get(db.collection('dailyBookingUsage').doc(dateKey)));
+  if (usageSnap.exists) {
+    return Number(usageSnap.data()?.totalPieces) || 0;
+  }
+  const [activeDaySnap, archivedDaySnap] = await Promise.all([
+    tx.get(db.collection('orders').where('factoryBookingDate', '==', dateKey)),
+    tx.get(db.collection('archivedOrders').where('factoryBookingDate', '==', dateKey)),
+  ]);
+  let total = 0;
+  activeDaySnap.forEach((docSnap) => {
+    total += Number(docSnap.data()?.totalQty) || 0;
+  });
+  archivedDaySnap.forEach((docSnap) => {
+    total += Number(docSnap.data()?.totalQty) || 0;
+  });
+  return total;
+}
+
 export const previewNextNumbers = createCallable(
   'previewNextNumbers',
   { maxInstances: 3 },
@@ -475,21 +501,12 @@ export const createOrder = createCallable('createOrder', async (request) => {
       );
     }
 
-    let currentBookedPieces = 0;
-    if (dailyUsageSnap.exists) {
-      currentBookedPieces = Number(dailyUsageSnap.data()?.totalPieces) || 0;
-    } else {
-      const [activeDaySnap, archivedDaySnap] = await Promise.all([
-        tx.get(db.collection('orders').where('factoryBookingDate', '==', factoryBookingDate)),
-        tx.get(db.collection('archivedOrders').where('factoryBookingDate', '==', factoryBookingDate)),
-      ]);
-      activeDaySnap.forEach((docSnap) => {
-        currentBookedPieces += Number(docSnap.data()?.totalQty) || 0;
-      });
-      archivedDaySnap.forEach((docSnap) => {
-        currentBookedPieces += Number(docSnap.data()?.totalQty) || 0;
-      });
-    }
+    const currentBookedPieces = await readDailyBookedPieces(
+      tx,
+      db,
+      factoryBookingDate,
+      dailyUsageSnap
+    );
 
     const rawDailyLimit = settingsSnap.exists ? settingsSnap.data()?.dailyCapacityUnits : null;
     const dailyLimit =
@@ -1095,12 +1112,98 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
       );
     }
 
+    // Enforce daily capacity and prepare atomic dailyBookingUsage updates when qty or date changes
+    const oldBookingDate = existing.factoryBookingDate || '';
+    const nextBookingDate =
+      updates.factoryBookingDate !== undefined ? updates.factoryBookingDate : oldBookingDate;
+    const oldQty = Number(existing.totalQty) || 0;
+    const nextQty = updates.totalQty !== undefined ? updates.totalQty : oldQty;
+    const bookingChanged = nextBookingDate !== oldBookingDate || nextQty !== oldQty;
+
+    const dailyUsageWrites = [];
+    if (bookingChanged) {
+      const settingsSnap = await tx.get(db.collection('factorySettings').doc('default'));
+      const rawDailyLimit = settingsSnap.exists ? settingsSnap.data()?.dailyCapacityUnits : null;
+      const dailyLimit =
+        Number.isInteger(rawDailyLimit) && rawDailyLimit > 0 ? rawDailyLimit : null;
+
+      if (nextBookingDate === oldBookingDate) {
+        if (nextBookingDate) {
+          const currentBooked = await readDailyBookedPieces(tx, db, nextBookingDate);
+          const deltaQty = nextQty - oldQty;
+          if (deltaQty > 0 && dailyLimit !== null && currentBooked + deltaQty > dailyLimit) {
+            const remainingPieces = Math.max(0, dailyLimit - currentBooked);
+            throw new HttpsError(
+              'failed-precondition',
+              `Daily order limit exceeded for ${nextBookingDate}. ${currentBooked} / ${dailyLimit} pcs already booked (${remainingPieces} pcs remaining), and this update adds ${deltaQty} pcs.`
+            );
+          }
+          dailyUsageWrites.push({
+            ref: db.collection('dailyBookingUsage').doc(nextBookingDate),
+            date: nextBookingDate,
+            totalPieces: Math.max(0, currentBooked + deltaQty),
+          });
+        }
+      } else {
+        const [oldSnap, newSnap] = await Promise.all([
+          oldBookingDate
+            ? tx.get(db.collection('dailyBookingUsage').doc(oldBookingDate))
+            : Promise.resolve(null),
+          nextBookingDate
+            ? tx.get(db.collection('dailyBookingUsage').doc(nextBookingDate))
+            : Promise.resolve(null),
+        ]);
+        const [oldBooked, newBooked] = await Promise.all([
+          oldBookingDate
+            ? readDailyBookedPieces(tx, db, oldBookingDate, oldSnap)
+            : Promise.resolve(0),
+          nextBookingDate
+            ? readDailyBookedPieces(tx, db, nextBookingDate, newSnap)
+            : Promise.resolve(0),
+        ]);
+
+        if (nextBookingDate && dailyLimit !== null && newBooked + nextQty > dailyLimit) {
+          const remainingPieces = Math.max(0, dailyLimit - newBooked);
+          throw new HttpsError(
+            'failed-precondition',
+            `Daily order limit exceeded for ${nextBookingDate}. ${newBooked} / ${dailyLimit} pcs already booked (${remainingPieces} pcs remaining), and this order has ${nextQty} pcs.`
+          );
+        }
+
+        if (oldBookingDate) {
+          dailyUsageWrites.push({
+            ref: db.collection('dailyBookingUsage').doc(oldBookingDate),
+            date: oldBookingDate,
+            totalPieces: Math.max(0, oldBooked - oldQty),
+          });
+        }
+        if (nextBookingDate) {
+          dailyUsageWrites.push({
+            ref: db.collection('dailyBookingUsage').doc(nextBookingDate),
+            date: nextBookingDate,
+            totalPieces: Math.max(0, newBooked + nextQty),
+          });
+        }
+      }
+    }
+
     const updatedOrder = { ...existing, ...updates };
     tx.update(orderRef, updates);
     tx.set(
       db.collection('customerOrders').doc(orderId),
       buildCustomerOrderProjection(updatedOrder, 'active', null)
     );
+    for (const usageWrite of dailyUsageWrites) {
+      tx.set(
+        usageWrite.ref,
+        {
+          date: usageWrite.date,
+          totalPieces: usageWrite.totalPieces,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+    }
 
     if (qtyChanged) {
       writeAuditAndActivity(tx, db, {

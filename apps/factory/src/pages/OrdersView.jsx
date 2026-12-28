@@ -337,7 +337,7 @@ export function OrdersView({
               : 'All open orders grouped by scheduled delivery date.'}
           </p>
         </div>
-        {isAdmin && onNewOrderPage && (
+        {onNewOrderPage && (
           <Button
             variant="dark"
             size="md"

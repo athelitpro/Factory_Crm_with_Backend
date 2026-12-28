@@ -38,3 +38,5 @@ database-debug.log
 Thumbs.db
 .vscode/
 .idea/
+AUDIT.md
+test-log.txt

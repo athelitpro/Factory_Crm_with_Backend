@@ -45,7 +45,7 @@ export function ProductionView({
             under its current production stage. Click any card to manage.
           </p>
         </div>
-        {isAdmin && onNewOrderPage && (
+        {onNewOrderPage && (
           <Button
             variant="dark"
             size="md"
