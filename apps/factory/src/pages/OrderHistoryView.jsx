@@ -3,6 +3,7 @@ import {
   Archive,
   Search,
   ChevronLeft,
+  ChevronRight,
   Calendar,
   Package,
   Clock,
@@ -257,28 +258,9 @@ export function OrderHistoryView({
     [yearOrders]
   );
 
-  // Month summaries (current-month-first / reverse-chronological, no future empty months)
+  // Month summaries (chronological January -> December, dynamic per selectedYear)
   const monthSummaries = useMemo(() => {
-    const indices = [];
-    if (selectedYear === currentYear) {
-      for (let i = 11; i > currentMonthIndex; i -= 1) {
-        if (yearOrders.some((o) => o._dispatch.month === i)) indices.push(i);
-      }
-      for (let i = currentMonthIndex; i >= 0; i -= 1) {
-        indices.push(i);
-      }
-    } else if (selectedYear < currentYear) {
-      for (let i = 11; i >= 0; i -= 1) {
-        indices.push(i);
-      }
-    } else {
-      for (let i = 11; i >= 0; i -= 1) {
-        if (yearOrders.some((o) => o._dispatch.month === i)) indices.push(i);
-      }
-    }
-
-    return indices.map((idx) => {
-      const name = MONTH_NAMES[idx];
+    return MONTH_NAMES.map((name, idx) => {
       const mOrders = yearOrders.filter((o) => o._dispatch.month === idx);
       const uniqueParties = new Set(mOrders.map((o) => o.customerId || o.customerName)).size;
       const dispatchDays = new Set(mOrders.map((o) => o._dispatch.dateKey)).size;
@@ -290,7 +272,17 @@ export function OrderHistoryView({
         dispatchDays,
       };
     });
-  }, [yearOrders, selectedYear, currentYear, currentMonthIndex]);
+  }, [yearOrders]);
+
+  const minYear = availableYears[availableYears.length - 1] ?? ARCHIVE_START_YEAR;
+  const maxYear = currentYear;
+
+  const handleChangeYear = (nextYear) => {
+    const clamped = Math.max(minYear, Math.min(maxYear, nextYear));
+    setSelectedYear(clamped);
+    setSelectedMonth(null);
+    setSelectedDateKey(null);
+  };
 
   // Day-wise groups for selectedMonth
   const monthDayGroups = useMemo(() => {
@@ -415,23 +407,43 @@ export function OrderHistoryView({
           <label htmlFor="archive-year-select" className="ui-field__label" style={{ margin: 0 }}>
             Year
           </label>
-          <select
-            id="archive-year-select"
-            className="ui-input ui-input--sm ui-select"
-            style={{ width: 100 }}
-            value={selectedYear}
-            onChange={(e) => {
-              setSelectedYear(Number(e.target.value));
-              setSelectedMonth(null);
-              setSelectedDateKey(null);
-            }}
-          >
-            {availableYears.map((yr) => (
-              <option key={yr} value={yr}>
-                {yr}
-              </option>
-            ))}
-          </select>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={selectedYear <= minYear}
+              onClick={() => handleChangeYear(selectedYear - 1)}
+              aria-label="Previous year"
+              title="Previous year"
+              style={{ padding: '0 8px' }}
+            >
+              <ChevronLeft size={14} />
+            </Button>
+            <select
+              id="archive-year-select"
+              className="ui-input ui-input--sm ui-select"
+              style={{ width: 92 }}
+              value={selectedYear}
+              onChange={(e) => handleChangeYear(Number(e.target.value))}
+            >
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={selectedYear >= maxYear}
+              onClick={() => handleChangeYear(selectedYear + 1)}
+              aria-label="Next year"
+              title="Next year"
+              style={{ padding: '0 8px' }}
+            >
+              <ChevronRight size={14} />
+            </Button>
+          </div>
         </div>
       </div>
 
