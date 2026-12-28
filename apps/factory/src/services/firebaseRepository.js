@@ -1,7 +1,9 @@
 import {
   browserLocalPersistence,
   browserSessionPersistence,
+  EmailAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
@@ -100,6 +102,21 @@ export async function sendFactoryPasswordReset(email) {
 export async function signOutFactory() {
   if (!auth) return;
   await signOut(auth);
+}
+
+export async function reauthenticateFactoryUser(currentPassword) {
+  if (!auth?.currentUser || !auth.currentUser.email) {
+    throw new Error('You must be signed in to re-authenticate.');
+  }
+  const cred = EmailAuthProvider.credential(auth.currentUser.email, currentPassword);
+  await reauthenticateWithCredential(auth.currentUser, cred);
+  await auth.currentUser.getIdToken(true);
+}
+
+export async function refreshFactoryAuthToken() {
+  if (auth?.currentUser) {
+    await auth.currentUser.getIdToken(true);
+  }
 }
 
 export function subscribeFactoryAuth(onUser, onAuthError) {

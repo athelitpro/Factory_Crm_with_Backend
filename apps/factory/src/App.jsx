@@ -32,6 +32,8 @@ import {
   AUDIT_LOGS_PAGE_SIZE,
   factoryApi,
   fetchOlderAuditLogs,
+  reauthenticateFactoryUser,
+  refreshFactoryAuthToken,
   signOutFactory,
   subscribeArchivedOrders,
   subscribeFactoryAuth,
@@ -310,10 +312,12 @@ export function App() {
   };
 
   // Order mutations
-  const handleCreateOrder = async (payload) => {
+  const handleCreateOrder = async (payload, { deferNavigate = false } = {}) => {
     setActionError('');
     const result = await factoryApi.createOrder(payload);
-    setActivePage('orders');
+    if (!deferNavigate) {
+      setActivePage('orders');
+    }
     return result;
   };
 
@@ -470,13 +474,18 @@ export function App() {
 
   const handleUpdateOwnProfile = async (payload) => {
     setActionError('');
-    const result = await factoryApi.updateOwnProfile(payload);
+    const { currentPassword, ...profilePayload } = payload || {};
+    if (currentPassword) {
+      await reauthenticateFactoryUser(currentPassword);
+    }
+    const result = await factoryApi.updateOwnProfile(profilePayload);
+    await refreshFactoryAuthToken();
     setUser((prev) =>
       prev
         ? {
             ...prev,
-            name: result?.name || payload.name || prev.name,
-            email: result?.email || payload.email || prev.email,
+            name: result?.name || profilePayload.name || prev.name,
+            email: result?.email || profilePayload.email || prev.email,
           }
         : prev
     );
@@ -696,6 +705,14 @@ export function App() {
               garmentSizes={garmentSizes}
               factorySettings={factorySettings}
               onCreateOrder={handleCreateOrder}
+              onAttachOrderImages={(orderId, images) =>
+                handleUpdateOrder(orderId, {
+                  images,
+                  designImage: images[0]?.url || null,
+                  designImageName: images[0]?.label || null,
+                })
+              }
+              onCompleteOrderNavigation={() => setActivePage('orders')}
               onCancel={() => setActivePage('orders')}
             />
           )}

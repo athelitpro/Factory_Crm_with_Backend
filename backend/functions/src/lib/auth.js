@@ -44,61 +44,54 @@ export function requireRole(request, allowedRoles) {
  * and rejects disabled or removed staff accounts even if a JWT has not expired yet.
  */
 export async function resolveStaffActor(txOrDb, db, caller) {
-  let staffSnap = null;
-  if (caller.staffId) {
-    const ref = db.collection('staff').doc(caller.staffId);
-    staffSnap = typeof txOrDb.get === 'function' ? await txOrDb.get(ref) : await ref.get();
+  if (!caller?.staffId) {
+    throw new HttpsError(
+      'permission-denied',
+      'Missing staffId claim on account. Please sign out and sign back in.'
+    );
+  }
 
-    if (!staffSnap.exists) {
-      throw new HttpsError(
-        'permission-denied',
-        'Staff account record was not found or has been removed.'
-      );
-    }
+  const ref = db.collection('staff').doc(caller.staffId);
+  const staffSnap = typeof txOrDb.get === 'function' ? await txOrDb.get(ref) : await ref.get();
 
-    const data = staffSnap.data();
-    if (data.disabled === true) {
-      throw new HttpsError(
-        'permission-denied',
-        'Your staff account has been disabled by an administrator.'
-      );
-    }
-    if (data.authRole && data.authRole !== caller.role) {
-      throw new HttpsError(
-        'permission-denied',
-        'Your access role has changed. Please sign out and sign back in.'
-      );
-    }
+  if (!staffSnap.exists) {
+    throw new HttpsError(
+      'permission-denied',
+      'Staff account record was not found or has been removed.'
+    );
+  }
 
-    const isAdmin = caller.role === 'admin';
-    return {
-      staffId: staffSnap.id,
-      isAdmin,
-      name: data.name || caller.name || caller.email || 'Factory User',
-      roleTitle: data.role || (isAdmin ? 'Factory Operations Admin' : 'Factory Staff'),
-      authRole: caller.role,
-      modules: isAdmin
-        ? [...STAFF_MODULE_IDS]
-        : Array.isArray(data.modules)
-        ? data.modules
-        : [...DEFAULT_STAFF_MODULES],
-      permissions: isAdmin
-        ? [...STAFF_PERMISSION_IDS]
-        : Array.isArray(data.permissions)
-        ? data.permissions
-        : [...DEFAULT_STAFF_PERMISSIONS],
-    };
+  const data = staffSnap.data();
+  if (data.disabled === true) {
+    throw new HttpsError(
+      'permission-denied',
+      'Your staff account has been disabled by an administrator.'
+    );
+  }
+  if (data.authRole && data.authRole !== caller.role) {
+    throw new HttpsError(
+      'permission-denied',
+      'Your access role has changed. Please sign out and sign back in.'
+    );
   }
 
   const isAdmin = caller.role === 'admin';
   return {
-    staffId: caller.uid,
+    staffId: staffSnap.id,
     isAdmin,
-    name: caller.name || caller.email || (isAdmin ? 'Factory Admin' : 'Factory Staff'),
-    roleTitle: isAdmin ? 'Factory Operations Admin' : 'Factory Staff',
+    name: data.name || caller.name || caller.email || 'Factory User',
+    roleTitle: data.role || (isAdmin ? 'Factory Operations Admin' : 'Factory Staff'),
     authRole: caller.role,
-    modules: isAdmin ? [...STAFF_MODULE_IDS] : [...DEFAULT_STAFF_MODULES],
-    permissions: isAdmin ? [...STAFF_PERMISSION_IDS] : [...DEFAULT_STAFF_PERMISSIONS],
+    modules: isAdmin
+      ? [...STAFF_MODULE_IDS]
+      : Array.isArray(data.modules)
+      ? data.modules
+      : [...DEFAULT_STAFF_MODULES],
+    permissions: isAdmin
+      ? [...STAFF_PERMISSION_IDS]
+      : Array.isArray(data.permissions)
+      ? data.permissions
+      : [...DEFAULT_STAFF_PERMISSIONS],
   };
 }
 

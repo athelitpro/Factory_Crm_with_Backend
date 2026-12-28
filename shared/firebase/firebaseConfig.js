@@ -8,10 +8,6 @@
 export const useEmulators =
   String(import.meta.env.VITE_USE_EMULATORS || '').toLowerCase() === 'true';
 
-export const appCheckSiteKey = String(
-  import.meta.env.VITE_FIREBASE_APPCHECK_SITE_KEY || ''
-).trim();
-
 export const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || (useEmulators ? 'demo-api-key' : ''),
   authDomain:

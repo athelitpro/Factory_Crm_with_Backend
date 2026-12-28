@@ -644,4 +644,44 @@ describe('Orders Lifecycle, Counters, Attachments & Projections', () => {
       40
     );
   });
+
+  it('moveOrderStage requires orders.edit or production.advance for same-stage customerNote-only edits', async () => {
+    await signInAsAdmin();
+    const ord = await callFn('createOrder', {
+      customerMode: 'existing',
+      customerId: 'cust-1',
+      productTypes: ['T-shirt'],
+      dueDate: futureIstDate(7),
+      sizeGrid: { half: { 40: 10 }, full: {} },
+    });
+
+    // Restrict staff to read-only permissions (no orders.edit, no production.advance)
+    await adminDb.collection('staff').doc('stf-staff').update({
+      permissions: ['orders.view', 'production.view'],
+    });
+    await signInAsStaff();
+
+    await assertHttpsError(
+      callFn('moveOrderStage', {
+        orderId: ord.orderId,
+        targetStageId: 'stg-order-paper',
+        customerNote: 'Unauthorized note change',
+      }),
+      'permission-denied'
+    );
+
+    // Grant orders.edit -> same-stage customerNote update succeeds
+    await adminDb.collection('staff').doc('stf-staff').update({
+      permissions: ['orders.view', 'orders.edit'],
+    });
+    await callFn('moveOrderStage', {
+      orderId: ord.orderId,
+      targetStageId: 'stg-order-paper',
+      customerNote: 'Authorized note change',
+    });
+    assert.equal(
+      (await adminDb.collection('orders').doc(ord.orderId).get()).data().customerNote,
+      'Authorized note change'
+    );
+  });
 });

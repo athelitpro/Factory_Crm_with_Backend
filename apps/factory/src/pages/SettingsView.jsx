@@ -104,11 +104,16 @@ export function SettingsView({
   // Account Profile state (for both Admin and Staff)
   const [profileName, setProfileName] = useState(user?.name || '');
   const [profileEmail, setProfileEmail] = useState(user?.email || '');
+  const [profileCurrentPassword, setProfileCurrentPassword] = useState('');
   const [profilePassword, setProfilePassword] = useState('');
   const [profileConfirmPassword, setProfileConfirmPassword] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileError, setProfileError] = useState('');
   const [profileSavedMsg, setProfileSavedMsg] = useState('');
+
+  const sensitiveProfileChange =
+    profileEmail.trim().toLowerCase() !== String(user?.email || '').trim().toLowerCase() ||
+    Boolean(profilePassword);
 
   useEffect(() => {
     setProfileName(user?.name || '');
@@ -132,6 +137,10 @@ export function SettingsView({
       setProfileError('Passwords do not match.');
       return;
     }
+    if (sensitiveProfileChange && !profileCurrentPassword) {
+      setProfileError('Enter your current password to change your email or password.');
+      return;
+    }
     setProfileError('');
     setProfileSavedMsg('');
     setSavingProfile(true);
@@ -140,7 +149,9 @@ export function SettingsView({
         name: cleanName,
         email: cleanEmail,
         ...(profilePassword ? { password: profilePassword } : {}),
+        ...(sensitiveProfileChange ? { currentPassword: profileCurrentPassword } : {}),
       });
+      setProfileCurrentPassword('');
       setProfilePassword('');
       setProfileConfirmPassword('');
       setProfileSavedMsg('Account profile updated.');
@@ -466,6 +477,17 @@ export function SettingsView({
               onChange={(e) => setProfileConfirmPassword(e.target.value)}
               autoComplete="new-password"
             />
+            {sensitiveProfileChange && (
+              <Input
+                id="acc-current-password"
+                label="Current Password (Required for Email / Password change)"
+                type="password"
+                placeholder="Enter current password"
+                value={profileCurrentPassword}
+                onChange={(e) => setProfileCurrentPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+            )}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>

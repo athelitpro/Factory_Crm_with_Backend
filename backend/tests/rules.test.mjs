@@ -96,6 +96,30 @@ async function seedBaselineData() {
       email: 'staff@example.com',
       authRole: 'staff',
       status: 'Active',
+      disabled: false,
+      permissions: ['orders.view', 'orders.create', 'orders.edit'],
+    });
+
+    await setDoc(doc(db, 'staff', 'stf-readonly'), {
+      id: 'stf-readonly',
+      uid: 'uid-stf-readonly',
+      name: 'Readonly Staff',
+      email: 'readonly@example.com',
+      authRole: 'staff',
+      status: 'Active',
+      disabled: false,
+      permissions: ['orders.view', 'production.view'],
+    });
+
+    await setDoc(doc(db, 'staff', 'stf-disabled'), {
+      id: 'stf-disabled',
+      uid: 'uid-stf-disabled',
+      name: 'Disabled Staff',
+      email: 'disabled@example.com',
+      authRole: 'staff',
+      status: 'Off Shift',
+      disabled: true,
+      permissions: ['orders.view', 'orders.create', 'orders.edit'],
     });
 
     await setDoc(doc(db, 'cuttingTables', 'tbl-01'), {
@@ -207,7 +231,7 @@ async function seedBaselineData() {
 describe('AthleitPRO Security Rules', () => {
   before(async () => {
     testEnv = await initializeTestEnvironment({
-      projectId: 'demo-athelitpro-rules-test',
+      projectId: 'demo-athelitpro',
       firestore: {
         rules: FIRESTORE_RULES,
       },
@@ -448,6 +472,35 @@ describe('AthleitPRO Security Rules', () => {
       await assertFails(
         uploadBytes(ref(staffStorage, 'orders/ORD-2401/images/bad.svg'), new Uint8Array(128), {
           contentType: 'image/svg+xml',
+        })
+      );
+
+      // Denies uploads from staff without orders.create/orders.edit permission
+      const readonlyStorage = staffCtx('stf-readonly').storage();
+      await assertFails(
+        uploadBytes(ref(readonlyStorage, 'orders/ORD-2401/images/no-perm.webp'), new Uint8Array(512), {
+          contentType: 'image/webp',
+        })
+      );
+
+      // Denies uploads from disabled staff even if they have permissions
+      const disabledStorage = staffCtx('stf-disabled').storage();
+      await assertFails(
+        uploadBytes(ref(disabledStorage, 'orders/ORD-2401/images/disabled.webp'), new Uint8Array(512), {
+          contentType: 'image/webp',
+        })
+      );
+
+      // Denies uploads to nonexistent orders for both staff and admin
+      await assertFails(
+        uploadBytes(ref(staffStorage, 'orders/ORD-DOES-NOT-EXIST/images/orphan.webp'), new Uint8Array(512), {
+          contentType: 'image/webp',
+        })
+      );
+      const adminStorage = adminCtx('stf-5').storage();
+      await assertFails(
+        uploadBytes(ref(adminStorage, 'orders/ORD-DOES-NOT-EXIST/images/orphan.webp'), new Uint8Array(512), {
+          contentType: 'image/webp',
         })
       );
 

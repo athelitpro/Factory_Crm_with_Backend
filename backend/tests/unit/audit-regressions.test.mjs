@@ -333,6 +333,10 @@ describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)',
       () => resolveStaffActor(tx, db, { uid: 'u4', role: 'staff', staffId: 'stf-promoted' }),
       (err) => err.code === 'permission-denied'
     );
+    await assert.rejects(
+      () => resolveStaffActor(tx, db, { uid: 'u5', role: 'admin', staffId: null }),
+      (err) => err.code === 'permission-denied'
+    );
   });
 
   it('planOrderStageMigration releases occupied cuttingTables and scales past 420-write batch threshold', () => {
@@ -449,6 +453,10 @@ describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)',
     assert.match(fsRules, /match \/mail\/\{docId\}/);
     assert.match(fsRules, /allow read, write: if false;/);
 
+    assert.match(stRules, /function orderExists\(orderId\)/);
+    assert.match(stRules, /function canUploadOrderMedia\(\)/);
+    assert.match(stRules, /'orders\.edit'/);
+    assert.match(stRules, /'orders\.create'/);
     assert.match(stRules, /'image\/png'.*'image\/jpeg'.*'image\/webp'/);
     assert.match(stRules, /5 \* 1024 \* 1024/);
     assert.match(stRules, /10 \* 1024 \* 1024/);

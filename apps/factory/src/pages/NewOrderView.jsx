@@ -42,6 +42,8 @@ export function NewOrderView({
   garmentSizes = GARMENT_SIZES,
   factorySettings = {},
   onCreateOrder,
+  onAttachOrderImages,
+  onCompleteOrderNavigation,
   onCancel,
 }) {
   const [orderNumber, setOrderNumber] = useState('');
@@ -362,20 +364,9 @@ export function NewOrderView({
 
     try {
       const attemptCreate = async (targetOrdNo, targetBillNo, idemKey, { autoAllocate = false } = {}) => {
-        const uploadedMetas = [];
-        if (pendingImages.length > 0) {
-          for (let i = 0; i < pendingImages.length; i += 1) {
-            const meta = await uploadOrderImage(targetOrdNo, pendingImages[i].file, (pct) => {
-              const overall = Math.round(((i + pct / 100) / pendingImages.length) * 100);
-              setUploadProgress(overall);
-            });
-            uploadedMetas.push(meta);
-          }
-        }
-
         const payload = {
           idempotencyKey: idemKey,
-          ...(autoAllocate && uploadedMetas.length === 0
+          ...(autoAllocate
             ? {}
             : {
                 orderNumber: targetOrdNo,
@@ -409,17 +400,33 @@ export function NewOrderView({
           })),
           items,
           internalNotes: '',
-          ...(uploadedMetas.length > 0
-            ? {
-                designImage: uploadedMetas[0].url,
-                designImageName: uploadedMetas[0].label,
-                designImageMeta: uploadedMetas[0],
-                images: uploadedMetas,
-              }
-            : {}),
         };
 
-        await onCreateOrder(payload);
+        const created = await onCreateOrder(payload, {
+          deferNavigate: pendingImages.length > 0,
+        });
+
+        if (pendingImages.length > 0) {
+          const createdOrderId = created?.orderId || targetOrdNo;
+          const uploadedMetas = [];
+          for (let i = 0; i < pendingImages.length; i += 1) {
+            const meta = await uploadOrderImage(createdOrderId, pendingImages[i].file, (pct) => {
+              const overall = Math.round(((i + pct / 100) / pendingImages.length) * 100);
+              setUploadProgress(overall);
+            });
+            uploadedMetas.push(meta);
+          }
+          if (onAttachOrderImages) {
+            await onAttachOrderImages(createdOrderId, uploadedMetas);
+          } else {
+            await factoryApi.updateOrder(createdOrderId, {
+              images: uploadedMetas,
+              designImage: uploadedMetas[0].url,
+              designImageName: uploadedMetas[0].label,
+            });
+          }
+          onCompleteOrderNavigation?.();
+        }
       };
 
       const autoAllocate = !numbersDirtyRef.current;

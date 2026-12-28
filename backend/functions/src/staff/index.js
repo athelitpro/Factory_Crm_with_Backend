@@ -22,6 +22,7 @@ import {
   readIdempotencyRecord,
   writeIdempotencyRecord,
 } from '../lib/idempotency.js';
+import { enforceRateLimit } from '../lib/rateLimit.js';
 import {
   assertPlainObject,
   optionalBoolean,
@@ -311,6 +312,7 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
   let nextDisabled = false;
   let nextDisplayName = null;
   let nextEmail = null;
+  let previousStaffRollback = null;
 
   await db.runTransaction(async (tx) => {
     const actor = await resolveStaffActor(tx, db, caller);
@@ -320,6 +322,21 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
       throw new HttpsError('not-found', `Staff member ${staffId} not found.`);
     }
     const existing = staffSnap.data();
+    previousStaffRollback = {
+      name: existing.name ?? '',
+      email: existing.email ?? '',
+      authRole: existing.authRole ?? 'staff',
+      role: existing.role ?? '',
+      department: existing.department ?? '',
+      shift: existing.shift ?? '',
+      status: existing.status ?? 'Active',
+      disabled: Boolean(existing.disabled),
+      modules: Array.isArray(existing.modules) ? existing.modules : DEFAULT_STAFF_MODULES,
+      permissions: Array.isArray(existing.permissions)
+        ? existing.permissions
+        : DEFAULT_STAFF_PERMISSIONS,
+      updatedAt: existing.updatedAt ?? null,
+    };
 
     const effectiveNextRole = normalizedPatch.authRole || existing.authRole || 'staff';
     const effectiveNextDisabled =
@@ -457,18 +474,48 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
     if (nextDisplayName) authUpdates.displayName = nextDisplayName;
     if (disabledChanged) authUpdates.disabled = nextDisabled;
 
-    if (Object.keys(authUpdates).length > 0) {
-      await auth.updateUser(targetUid, authUpdates);
-    }
+    let authUpdated = false;
+    try {
+      if (Object.keys(authUpdates).length > 0) {
+        await auth.updateUser(targetUid, authUpdates);
+        authUpdated = true;
+      }
 
-    if (roleChanged) {
-      await auth.setCustomUserClaims(targetUid, {
-        role: nextAuthRole,
-        staffId,
-      });
-      await auth.revokeRefreshTokens(targetUid);
-    } else if (authEmailChanged || disabledChanged) {
-      await auth.revokeRefreshTokens(targetUid);
+      if (roleChanged) {
+        await auth.setCustomUserClaims(targetUid, {
+          role: nextAuthRole,
+          staffId,
+        });
+        await auth.revokeRefreshTokens(targetUid);
+      } else if (authEmailChanged || disabledChanged) {
+        await auth.revokeRefreshTokens(targetUid);
+      }
+    } catch (err) {
+      if (authUpdated && previousStaffRollback) {
+        try {
+          await auth.updateUser(targetUid, {
+            ...(authEmailChanged ? { email: previousStaffRollback.email } : {}),
+            ...(nextDisplayName ? { displayName: previousStaffRollback.name } : {}),
+            ...(disabledChanged ? { disabled: previousStaffRollback.disabled } : {}),
+          });
+        } catch {
+          // Best-effort Auth rollback
+        }
+      }
+      if (previousStaffRollback) {
+        try {
+          await db.collection('staff').doc(staffId).update(previousStaffRollback);
+        } catch {
+          // Best-effort Firestore rollback
+        }
+      }
+      if (err?.code === 'auth/email-already-exists') {
+        throw new HttpsError('already-exists', `Email ${nextEmail} is already registered.`);
+      }
+      throw new HttpsError(
+        'internal',
+        `Failed to sync Auth account; changes were rolled back: ${err?.message || 'Unknown error'}`
+      );
     }
   }
 
@@ -566,12 +613,20 @@ export const updateOwnProfile = createCallable(
     const db = getFirestore();
     const auth = getAuth();
     const now = new Date().toISOString();
+    const authTimeSec = Number(request.auth?.token?.auth_time) || 0;
+    const nowSec = Math.floor(Date.now() / 1000);
 
     let targetStaffId = caller.staffId || null;
     let emailChanged = false;
     let nameChanged = false;
+    let previousProfileRollback = null;
 
     await db.runTransaction(async (tx) => {
+      const rateLimit = await enforceRateLimit(tx, db, {
+        bucketKey: `own_profile_${caller.uid}`,
+        maxRequests: 10,
+        windowMs: 60_000,
+      });
       const actor = await resolveStaffActor(tx, db, caller);
       targetStaffId = actor.staffId;
       const staffRef = db.collection('staff').doc(targetStaffId);
@@ -594,9 +649,24 @@ export const updateOwnProfile = createCallable(
         emailChanged = true;
       }
 
+      if ((emailChanged || Boolean(password)) && (!authTimeSec || nowSec - authTimeSec > 300)) {
+        throw new HttpsError(
+          'failed-precondition',
+          'Recent re-authentication is required before changing your email or password.'
+        );
+      }
+
       if (name !== existing.name) {
         nameChanged = true;
       }
+
+      previousProfileRollback = {
+        name: existing.name ?? '',
+        email: existing.email ?? '',
+        updatedAt: existing.updatedAt ?? null,
+      };
+
+      rateLimit.persist();
 
       tx.update(staffRef, {
         name,
@@ -636,10 +706,20 @@ export const updateOwnProfile = createCallable(
       try {
         await auth.updateUser(caller.uid, authUpdate);
       } catch (err) {
+        if (previousProfileRollback && targetStaffId) {
+          try {
+            await db.collection('staff').doc(targetStaffId).update(previousProfileRollback);
+          } catch {
+            // Best-effort Firestore rollback
+          }
+        }
         if (err?.code === 'auth/email-already-exists') {
           throw new HttpsError('already-exists', `Email ${email} is already registered.`);
         }
-        throw new HttpsError('internal', `Failed to update Auth profile: ${err?.message || 'Unknown error'}`);
+        throw new HttpsError(
+          'internal',
+          `Failed to update Auth profile; changes were rolled back: ${err?.message || 'Unknown error'}`
+        );
       }
     }
 

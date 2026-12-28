@@ -2,10 +2,8 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator } from 'firebase/auth';
 import { getFirestore, connectFirestoreEmulator } from 'firebase/firestore';
 import { getStorage, connectStorageEmulator } from 'firebase/storage';
-import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
 import { getFunctions, connectFunctionsEmulator, httpsCallable } from 'firebase/functions';
 import {
-  appCheckSiteKey,
   firebaseConfig,
   isFirebaseConfigured,
   assertFirebaseConfigured,
@@ -13,7 +11,6 @@ import {
 } from './firebaseConfig';
 
 export {
-  appCheckSiteKey,
   firebaseConfig,
   isFirebaseConfigured,
   assertFirebaseConfigured,
@@ -59,20 +56,6 @@ if (isFirebaseConfigured()) {
       auth.settings.appVerificationDisabledForTesting = true;
     }
     globalThis[globalFlagKey] = true;
-  }
-
-  const appCheckFlagKey = '__athelitproAppCheckConnected__';
-  if (
-    !useEmulators &&
-    appCheckSiteKey &&
-    typeof window !== 'undefined' &&
-    !globalThis[appCheckFlagKey]
-  ) {
-    initializeAppCheck(app, {
-      provider: new ReCaptchaV3Provider(appCheckSiteKey),
-      isTokenAutoRefreshEnabled: true,
-    });
-    globalThis[appCheckFlagKey] = true;
   }
 }
 

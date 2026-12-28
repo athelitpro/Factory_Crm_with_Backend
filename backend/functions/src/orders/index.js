@@ -1350,6 +1350,15 @@ export const moveOrderStage = createCallable('moveOrderStage', async (request) =
       if (statusChanged) {
         assertStaffPermission(actor, 'production.advance');
       }
+      if (noteChanged && !actor.isAdmin) {
+        const perms = Array.isArray(actor.permissions) ? actor.permissions : [];
+        if (!perms.includes('orders.edit') && !perms.includes('production.advance')) {
+          throw new HttpsError(
+            'permission-denied',
+            'You do not have "orders.edit" or "production.advance" permission to update customer notes.'
+          );
+        }
+      }
 
       if (statusChanged || noteChanged) {
         const patch = {
