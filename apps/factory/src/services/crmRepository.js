@@ -212,7 +212,7 @@ export const crmRepository = {
     records = [],
     reportTitle = 'AthleitPRO — Order History Report'
   ) {
-    const win = window.open('', '_blank', 'width=960,height=720');
+    const win = window.open('', '_blank', 'width=1024,height=760');
     if (!win) return false;
 
     const escapeHtml = (str) =>
@@ -221,7 +221,28 @@ export const crmRepository = {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
 
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : '';
+    const lockupUrl = `${origin}/brand/athelitpro-lockup.png`;
+
+    const cleanBannerTitle = String(reportTitle || 'Order History').replace(
+      /^AthleitPRO\s*[—-]\s*/i,
+      ''
+    );
+
     const totalQty = records.reduce((s, o) => s + (Number(o.totalQty) || 0), 0);
+    const generatedStr = new Date().toLocaleString('en-IN', {
+      timeZone: IST_TIMEZONE,
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
 
     const rowsHtml = records
       .map((o) => {
@@ -244,12 +265,15 @@ export const crmRepository = {
 
         return `
           <tr>
-            <td><strong>${escapeHtml(o.partyName || o.customerName)}</strong><br/><span class="muted">Order No. ${escapeHtml(o.orderNumber || o.id)}</span></td>
+            <td>
+              <div class="party-name">${escapeHtml(o.partyName || o.customerName)}</div>
+              <div class="order-no">Order No. ${escapeHtml(o.orderNumber || o.id)}</div>
+            </td>
             <td>${escapeHtml(o.customerPhone || '—')}</td>
             <td>${escapeHtml(products)}</td>
-            <td>${escapeHtml(o.totalQty ?? 0)} pcs</td>
+            <td class="qty-cell">${escapeHtml(o.totalQty ?? 0)} pcs</td>
             <td>${escapeHtml(dispatchStr)}</td>
-            <td>Dispatched</td>
+            <td class="status-cell"><span class="status-pill">DISPATCHED</span></td>
           </tr>
         `;
       })
@@ -261,38 +285,230 @@ export const crmRepository = {
         <head>
           <title>${escapeHtml(reportTitle)}</title>
           <style>
-            body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #0b162c; padding: 28px; }
-            h1 { margin: 0 0 4px; font-size: 20px; }
-            .meta { color: #64748b; font-size: 12.5px; margin-bottom: 18px; }
-            table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-            th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
-            th { background: #f8fafc; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #475569; }
-            .muted { color: #64748b; font-size: 11.5px; }
-            @media print { body { padding: 0; } }
+            @page {
+              size: A4 landscape;
+              margin: 12mm;
+            }
+            * {
+              box-sizing: border-box;
+              -webkit-print-color-adjust: exact !important;
+              print-color-adjust: exact !important;
+            }
+            body {
+              margin: 0;
+              font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+              color: #0b162c;
+              background: #ffffff;
+            }
+            .top-accent {
+              display: flex;
+              height: 6px;
+              width: 100%;
+            }
+            .top-accent__blue {
+              width: 21%;
+              background: #1d70e8;
+            }
+            .top-accent__navy {
+              width: 79%;
+              background: #071936;
+            }
+            .page-wrap {
+              position: relative;
+              padding: 20px 28px 32px;
+            }
+            .watermark {
+              position: fixed;
+              left: 50%;
+              top: 56%;
+              transform: translate(-50%, -50%);
+              width: 360px;
+              opacity: 0.06;
+              pointer-events: none;
+              z-index: 0;
+            }
+            .brand-header {
+              position: relative;
+              z-index: 1;
+              display: flex;
+              align-items: center;
+              gap: 14px;
+              margin-bottom: 18px;
+            }
+            .brand-header__logo {
+              height: 34px;
+              width: auto;
+              object-fit: contain;
+            }
+            .brand-header__sep {
+              width: 1.5px;
+              height: 26px;
+              background: #cbd5e1;
+            }
+            .brand-header__title {
+              font-size: 18px;
+              font-weight: 700;
+              color: #0b162c;
+              letter-spacing: -0.01em;
+            }
+            .summary-banner {
+              position: relative;
+              z-index: 1;
+              border: 1.5px solid #0b162c;
+              border-radius: 10px;
+              overflow: hidden;
+              background: linear-gradient(135deg, #ffffff 0%, #ffffff 74%, #e8f1fd 74%, #dce9fc 100%);
+              margin-bottom: 16px;
+            }
+            .summary-banner__tab {
+              display: inline-block;
+              background: #071936;
+              color: #ffffff;
+              font-size: 19px;
+              font-weight: 700;
+              padding: 8px 28px 8px 20px;
+              border-bottom-right-radius: 14px;
+              letter-spacing: -0.01em;
+            }
+            .summary-banner__meta {
+              padding: 10px 20px 12px;
+              font-size: 13px;
+              color: #1e293b;
+              font-weight: 500;
+            }
+            .summary-banner__meta span.dot {
+              margin: 0 8px;
+              color: #64748b;
+            }
+            .table-card {
+              position: relative;
+              z-index: 1;
+              border: 1.5px solid #0b162c;
+              border-radius: 10px;
+              overflow: hidden;
+              background: rgba(255, 255, 255, 0.9);
+            }
+            table {
+              width: 100%;
+              border-collapse: collapse;
+              font-size: 12.5px;
+            }
+            thead th {
+              background: #dce8fa;
+              color: #0b162c;
+              font-size: 11px;
+              font-weight: 700;
+              text-transform: uppercase;
+              letter-spacing: 0.04em;
+              text-align: left;
+              padding: 11px 14px;
+              border-bottom: 1.5px solid #0b162c;
+              border-right: 1px solid #bfd3f2;
+            }
+            thead th:last-child {
+              border-right: none;
+              text-align: center;
+            }
+            tbody td {
+              padding: 11px 14px;
+              border-bottom: 1px solid #e2e8f0;
+              border-right: 1px solid #e2e8f0;
+              vertical-align: middle;
+              color: #0f172a;
+            }
+            tbody td:last-child {
+              border-right: none;
+            }
+            tbody tr:nth-child(even) {
+              background: rgba(244, 248, 255, 0.72);
+            }
+            tbody tr:last-child td {
+              border-bottom: none;
+            }
+            .party-name {
+              font-weight: 700;
+              font-size: 13px;
+              color: #0b162c;
+              margin-bottom: 2px;
+            }
+            .order-no {
+              font-size: 11.5px;
+              color: #475569;
+            }
+            .qty-cell {
+              font-weight: 600;
+              white-space: nowrap;
+            }
+            .status-cell {
+              text-align: center;
+              white-space: nowrap;
+            }
+            .status-pill {
+              display: inline-block;
+              padding: 4px 12px;
+              border-radius: 999px;
+              background: #e0ecff;
+              border: 1px solid #60a5fa;
+              color: #083270;
+              font-size: 10.5px;
+              font-weight: 700;
+              letter-spacing: 0.04em;
+            }
+            @media print {
+              .page-wrap {
+                padding: 14px 18px 20px;
+              }
+            }
           </style>
         </head>
         <body>
-          <h1>${escapeHtml(reportTitle)}</h1>
-          <div class="meta">Generated ${escapeHtml(new Date().toLocaleString())} · ${records.length} orders · ${totalQty.toLocaleString()} total pcs</div>
-          <table>
-            <thead>
-              <tr>
-                <th>Party / Order No.</th>
-                <th>Mobile</th>
-                <th>Products</th>
-                <th>Quantity</th>
-                <th>Dispatched</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
+          <div class="top-accent">
+            <div class="top-accent__blue"></div>
+            <div class="top-accent__navy"></div>
+          </div>
+
+          <img class="watermark" src="${escapeHtml(lockupUrl)}" alt="" onerror="this.style.display='none'" />
+
+          <div class="page-wrap">
+            <header class="brand-header">
+              <img class="brand-header__logo" src="${escapeHtml(lockupUrl)}" alt="ATHELITPRO" onerror="this.style.display='none'" />
+              <div class="brand-header__sep"></div>
+              <div class="brand-header__title">Order History</div>
+            </header>
+
+            <section class="summary-banner">
+              <div class="summary-banner__tab">${escapeHtml(cleanBannerTitle)}</div>
+              <div class="summary-banner__meta">
+                Generated ${escapeHtml(generatedStr)}
+                <span class="dot">&bull;</span>
+                ${records.length} ${records.length === 1 ? 'order' : 'orders'}
+                <span class="dot">&bull;</span>
+                ${totalQty.toLocaleString()} total pcs
+              </div>
+            </section>
+
+            <div class="table-card">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Party / Order No.</th>
+                    <th>Mobile</th>
+                    <th>Products</th>
+                    <th>Quantity</th>
+                    <th>Dispatched</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+              </table>
+            </div>
+          </div>
         </body>
       </html>
     `);
     win.document.close();
     win.focus();
-    setTimeout(() => win.print(), 250);
+    setTimeout(() => win.print(), 350);
     return true;
   },
 };
