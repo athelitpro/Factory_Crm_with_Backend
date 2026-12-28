@@ -12,13 +12,13 @@ import {
   STAFF_DEPARTMENTS,
   STAFF_MODULES,
   STAFF_PERMISSIONS,
-  STAFF_SHIFTS,
   STAFF_STATUSES,
 } from '../../../../shared/constants';
 import { extractFirebaseErrorMessage } from '../../../../shared/firebase';
 
 export function StaffView({
   staffList = [],
+  staffDepartments = STAFF_DEPARTMENTS,
   currentUser = null,
   orders = [],
   stages = [],
@@ -28,13 +28,13 @@ export function StaffView({
   onResendPasswordReset,
   onSelectOrder,
 }) {
+  const deptOptions = staffDepartments.length > 0 ? staffDepartments : STAFF_DEPARTMENTS;
+
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [authRole, setAuthRole] = useState('staff');
-  const [role, setRole] = useState('');
-  const [department, setDepartment] = useState(STAFF_DEPARTMENTS[3] || 'Sewing & Finishing');
-  const [shift, setShift] = useState(STAFF_SHIFTS[0]);
+  const [department, setDepartment] = useState(deptOptions[0] || 'Sewing & Finishing');
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
@@ -44,10 +44,8 @@ export function StaffView({
   // Edit Staff & Permissions modal state
   const [editMember, setEditMember] = useState(null);
   const [editName, setEditName] = useState('');
-  const [editRole, setEditRole] = useState('');
   const [editAuthRole, setEditAuthRole] = useState('staff');
-  const [editDepartment, setEditDepartment] = useState(STAFF_DEPARTMENTS[0]);
-  const [editShift, setEditShift] = useState(STAFF_SHIFTS[0]);
+  const [editDepartment, setEditDepartment] = useState(deptOptions[0] || 'Sewing & Finishing');
   const [editStatus, setEditStatus] = useState('Active');
   const [editDisabled, setEditDisabled] = useState(false);
   const [editModules, setEditModules] = useState(DEFAULT_STAFF_MODULES);
@@ -58,10 +56,8 @@ export function StaffView({
   const openEditModal = (member) => {
     setEditMember(member);
     setEditName(member.name || '');
-    setEditRole(member.role || '');
     setEditAuthRole(member.authRole || 'staff');
-    setEditDepartment(member.department || STAFF_DEPARTMENTS[0]);
-    setEditShift(member.shift || STAFF_SHIFTS[0]);
+    setEditDepartment(member.department || deptOptions[0] || '');
     setEditStatus(member.status || 'Active');
     setEditDisabled(Boolean(member.disabled));
     setEditModules(
@@ -80,8 +76,8 @@ export function StaffView({
   const handleSaveEdit = async (e) => {
     e?.preventDefault();
     if (!editMember || editSaving) return;
-    if (!editName.trim() || !editRole.trim()) {
-      setEditError('Full Name and Role Title are required.');
+    if (!editName.trim()) {
+      setEditError('Full Name is required.');
       return;
     }
     setEditError('');
@@ -89,10 +85,8 @@ export function StaffView({
     try {
       const patch = {
         name: editName.trim(),
-        role: editRole.trim(),
         authRole: editAuthRole,
         department: editDepartment,
-        shift: editShift,
         status: editStatus,
         disabled: editDisabled,
         ...(editAuthRole === 'staff'
@@ -138,8 +132,8 @@ export function StaffView({
     e?.preventDefault();
     if (saving) return;
 
-    if (!name.trim() || !email.trim() || !role.trim()) {
-      setFormError('Full Name, Work Email, and Role Title are required.');
+    if (!name.trim() || !email.trim()) {
+      setFormError('Full Name and Work Email are required.');
       return;
     }
 
@@ -151,9 +145,7 @@ export function StaffView({
         name: name.trim(),
         email: cleanEmail,
         authRole,
-        role: role.trim(),
         department,
-        shift,
       });
 
       setSetupBanner(
@@ -164,7 +156,6 @@ export function StaffView({
       setName('');
       setEmail('');
       setAuthRole('staff');
-      setRole('');
       setCreateOpen(false);
     } catch (err) {
       setFormError(extractFirebaseErrorMessage(err, 'Unable to create staff account.'));
@@ -226,8 +217,7 @@ export function StaffView({
               <thead>
                 <tr>
                   <th>Staff Member</th>
-                  <th>Role &amp; Department</th>
-                  <th>Shift</th>
+                  <th>Department &amp; Access</th>
                   <th>Assigned Orders</th>
                   <th>Status</th>
                   <th>Access &amp; Actions</th>
@@ -249,8 +239,8 @@ export function StaffView({
                         <div style={{ fontSize: 12, color: 'var(--color-ink-muted)' }}>{member.email}</div>
                       </td>
                       <td>
-                        <div style={{ fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span>{member.role}</span>
+                        <div style={{ fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span>{member.department || '—'}</span>
                           {member.authRole === 'admin' ? (
                             <Badge tone="blue">Admin</Badge>
                           ) : (
@@ -258,9 +248,7 @@ export function StaffView({
                           )}
                           {member.disabled && <Badge tone="danger">Disabled</Badge>}
                         </div>
-                        <div style={{ fontSize: 12, color: 'var(--color-ink-muted)' }}>{member.department}</div>
                       </td>
-                      <td>{member.shift}</td>
                       <td>
                         {assigned.length === 0 ? (
                           <span style={{ fontSize: 12.5, color: 'var(--color-ink-muted)' }}>No active orders</span>
@@ -374,13 +362,6 @@ export function StaffView({
             placeholder="deepak@athelitpro.com"
           />
           <div className="form-grid-2">
-            <Input
-              id="staff-role"
-              label="Role Title"
-              value={role}
-              onChange={(e) => setRole(e.target.value)}
-              placeholder="e.g. Flatlock Line Supervisor"
-            />
             <div className="ui-field">
               <label className="ui-field__label" htmlFor="staff-auth-role">
                 Access Level
@@ -398,8 +379,6 @@ export function StaffView({
                 ))}
               </select>
             </div>
-          </div>
-          <div className="form-grid-2">
             <div className="ui-field">
               <label className="ui-field__label" htmlFor="staff-dept">
                 Department
@@ -410,26 +389,9 @@ export function StaffView({
                 value={department}
                 onChange={(e) => setDepartment(e.target.value)}
               >
-                {STAFF_DEPARTMENTS.map((dept) => (
+                {deptOptions.map((dept) => (
                   <option key={dept} value={dept}>
                     {dept}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="ui-field">
-              <label className="ui-field__label" htmlFor="staff-shift">
-                Shift
-              </label>
-              <select
-                id="staff-shift"
-                className="ui-input ui-select"
-                value={shift}
-                onChange={(e) => setShift(e.target.value)}
-              >
-                {STAFF_SHIFTS.map((sh) => (
-                  <option key={sh} value={sh}>
-                    {sh}
                   </option>
                 ))}
               </select>
@@ -470,12 +432,26 @@ export function StaffView({
               value={editName}
               onChange={(e) => setEditName(e.target.value)}
             />
-            <Input
-              id="edit-staff-role"
-              label="Role Title"
-              value={editRole}
-              onChange={(e) => setEditRole(e.target.value)}
-            />
+            <div className="ui-field">
+              <label className="ui-field__label" htmlFor="edit-staff-dept">
+                Department
+              </label>
+              <select
+                id="edit-staff-dept"
+                className="ui-input ui-select"
+                value={editDepartment}
+                onChange={(e) => setEditDepartment(e.target.value)}
+              >
+                {(deptOptions.includes(editDepartment) || !editDepartment
+                  ? deptOptions
+                  : [editDepartment, ...deptOptions]
+                ).map((dept) => (
+                  <option key={dept} value={dept}>
+                    {dept}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
           <div className="form-grid-2">
             <div className="ui-field">
@@ -498,7 +474,7 @@ export function StaffView({
             </div>
             <div className="ui-field">
               <label className="ui-field__label" htmlFor="edit-staff-status">
-                Shift Status
+                Status
               </label>
               <select
                 id="edit-staff-status"
@@ -509,42 +485,6 @@ export function StaffView({
                 {STAFF_STATUSES.map((st) => (
                   <option key={st} value={st}>
                     {st}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <div className="form-grid-2">
-            <div className="ui-field">
-              <label className="ui-field__label" htmlFor="edit-staff-dept">
-                Department
-              </label>
-              <select
-                id="edit-staff-dept"
-                className="ui-input ui-select"
-                value={editDepartment}
-                onChange={(e) => setEditDepartment(e.target.value)}
-              >
-                {STAFF_DEPARTMENTS.map((dept) => (
-                  <option key={dept} value={dept}>
-                    {dept}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="ui-field">
-              <label className="ui-field__label" htmlFor="edit-staff-shift">
-                Shift
-              </label>
-              <select
-                id="edit-staff-shift"
-                className="ui-input ui-select"
-                value={editShift}
-                onChange={(e) => setEditShift(e.target.value)}
-              >
-                {STAFF_SHIFTS.map((sh) => (
-                  <option key={sh} value={sh}>
-                    {sh}
                   </option>
                 ))}
               </select>

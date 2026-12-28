@@ -22,6 +22,7 @@ import {
   DEFAULT_STAFF_MODULES,
   DEFAULT_STAFF_PERMISSIONS,
   GARMENT_SIZES,
+  STAFF_DEPARTMENTS,
   STAFF_MODULES,
   STAFF_PERMISSIONS,
 } from '../../../shared/constants';
@@ -99,6 +100,7 @@ export function App() {
 
   const [stages, setStages] = useState(DEFAULT_STAGES);
   const [garmentSizes, setGarmentSizes] = useState(GARMENT_SIZES);
+  const [staffDepartments, setStaffDepartments] = useState(STAFF_DEPARTMENTS);
   const [orders, setOrders] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [staffList, setStaffList] = useState([]);
@@ -128,6 +130,7 @@ export function App() {
   const resetWorkspaceState = useCallback(() => {
     setStages(DEFAULT_STAGES);
     setGarmentSizes(GARMENT_SIZES);
+    setStaffDepartments(STAFF_DEPARTMENTS);
     setOrders([]);
     setCustomers([]);
     setStaffList([]);
@@ -212,6 +215,7 @@ export function App() {
       onFactorySettings: (data) =>
         setFactorySettings({ ...DEFAULT_FACTORY_SETTINGS, ...data }),
       onGarmentSizes: setGarmentSizes,
+      onStaffDepartments: setStaffDepartments,
       onCustomers: setCustomers,
       onStaffList: setStaffList,
       onCustomerMessages: setCustomerMessages,
@@ -452,6 +456,31 @@ export function App() {
   const handleResetSizes = async () => {
     setActionError('');
     return factoryApi.updateGarmentSizes(GARMENT_SIZES);
+  };
+
+  const handleUpdateDepartments = async (nextDepartments) => {
+    setActionError('');
+    return factoryApi.updateStaffDepartments(nextDepartments);
+  };
+
+  const handleResetDepartments = async () => {
+    setActionError('');
+    return factoryApi.updateStaffDepartments(STAFF_DEPARTMENTS);
+  };
+
+  const handleUpdateOwnProfile = async (payload) => {
+    setActionError('');
+    const result = await factoryApi.updateOwnProfile(payload);
+    setUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            name: result?.name || payload.name || prev.name,
+            email: result?.email || payload.email || prev.email,
+          }
+        : prev
+    );
+    return result;
   };
 
   // Customer Messages (Admin)
@@ -782,6 +811,7 @@ export function App() {
           {currentNav.id === 'staff' && effectiveUser.role === 'admin' && (
             <StaffView
               staffList={staffList}
+              staffDepartments={staffDepartments}
               currentUser={effectiveUser}
               orders={orders}
               stages={stages}
@@ -824,6 +854,7 @@ export function App() {
               user={user}
               factorySettings={factorySettings}
               garmentSizes={garmentSizes}
+              staffDepartments={staffDepartments}
               cuttingTables={cuttingTables}
               auditLogs={auditLogs}
               staffList={staffList}
@@ -831,10 +862,12 @@ export function App() {
               hasMoreAuditLogs={hasMoreAuditLogs}
               loadingMoreAudit={loadingMoreAudit}
               onLoadMoreAuditLogs={handleLoadMoreAuditLogs}
-              onUpdateAccountProfile={(patch) => handleUpdateStaff(user.uid, patch)}
+              onUpdateAccountProfile={handleUpdateOwnProfile}
               onUpdateFactorySettings={handleUpdateFactorySettings}
               onUpdateSizes={handleUpdateSizes}
               onResetSizes={handleResetSizes}
+              onUpdateDepartments={handleUpdateDepartments}
+              onResetDepartments={handleResetDepartments}
               onAddCuttingTable={handleAddCuttingTable}
               onRenameCuttingTable={handleRenameCuttingTable}
             />

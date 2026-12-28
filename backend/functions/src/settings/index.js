@@ -4,7 +4,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { requireRole, resolveStaffActor } from '../lib/auth.js';
 import { writeAuditAndActivity } from '../lib/audit.js';
 import { createCallable } from '../lib/callable.js';
-import { DEFAULT_GARMENT_SIZES } from '../lib/constants.js';
+import { DEFAULT_GARMENT_SIZES, STAFF_DEPARTMENTS } from '../lib/constants.js';
 import {
   assertPlainObject,
   optionalBoolean,
@@ -203,4 +203,79 @@ export const updateGarmentSizes = createCallable('updateGarmentSizes', { maxInst
   });
 
   return { garmentSizes: normalizedSizes };
+});
+
+export const updateStaffDepartments = createCallable('updateStaffDepartments', { maxInstances: 2 }, async (request) => {
+  const caller = requireRole(request, ['admin']);
+  const data = assertPlainObject(request.data, 'request');
+  rejectUnknownKeys(data, ['staffDepartments'], 'updateStaffDepartments');
+
+  if (!Array.isArray(data.staffDepartments) || data.staffDepartments.length === 0) {
+    throw new HttpsError('invalid-argument', 'At least 1 department is required.');
+  }
+  if (data.staffDepartments.length > 50) {
+    throw new HttpsError('invalid-argument', 'At most 50 departments are allowed.');
+  }
+
+  const normalizedDepts = [];
+  const seenLower = new Set();
+  for (let i = 0; i < data.staffDepartments.length; i += 1) {
+    const label = requireNonEmptyString(data.staffDepartments[i], `staffDepartments[${i}]`, {
+      maxLength: 80,
+    });
+    const key = label.toLowerCase();
+    if (seenLower.has(key)) {
+      throw new HttpsError('invalid-argument', `Duplicate department "${label}".`);
+    }
+    seenLower.add(key);
+    normalizedDepts.push(label);
+  }
+
+  const db = getFirestore();
+  const now = new Date().toISOString();
+
+  await db.runTransaction(async (tx) => {
+    const actor = await resolveStaffActor(tx, db, caller);
+    const settingsRef = db.collection('factorySettings').doc('default');
+    const settingsSnap = await tx.get(settingsRef);
+    const prev = settingsSnap.exists ? settingsSnap.data() : DEFAULT_SETTINGS_BASE;
+    const prevDepts = Array.isArray(prev.staffDepartments)
+      ? prev.staffDepartments
+      : STAFF_DEPARTMENTS;
+
+    tx.set(
+      settingsRef,
+      {
+        ...DEFAULT_SETTINGS_BASE,
+        ...prev,
+        staffDepartments: normalizedDepts,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+
+    writeAuditAndActivity(tx, db, {
+      actor,
+      timestamp: now,
+      audit: {
+        category: 'Settings',
+        actionType: 'departments_updated',
+        actionLabel: 'Updated staff departments',
+        crmSection: 'Settings',
+        partyName: null,
+        orderNumber: null,
+        affectedRecord: `Departments (${normalizedDepts.length})`,
+        previousValue: prevDepts.join(', '),
+        newValue: normalizedDepts.join(', '),
+        description: `Updated staff departments (${normalizedDepts.length} options).`,
+      },
+      activity: {
+        type: 'settings_updated',
+        message: `Updated staff departments (${normalizedDepts.length} options)`,
+        entityId: 'default',
+      },
+    });
+  });
+
+  return { staffDepartments: normalizedDepts };
 });

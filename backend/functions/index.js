@@ -78,12 +78,14 @@ export {
   createStaffAccount,
   updateStaffAccount,
   resendStaffPasswordSetupEmail,
+  updateOwnProfile,
 } from './src/staff/index.js';
 
 // Factory Settings & Garment Sizes
 export {
   updateFactorySettings,
   updateGarmentSizes,
+  updateStaffDepartments,
 } from './src/settings/index.js';
 
 // Customer Portal Messages

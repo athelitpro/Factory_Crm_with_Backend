@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Building2,
   GripVertical,
+  Layers,
 } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
@@ -76,6 +77,7 @@ export function SettingsView({
   user,
   factorySettings = {},
   garmentSizes = [],
+  staffDepartments = [],
   cuttingTables = [],
   auditLogs = [],
   staffList = [],
@@ -87,19 +89,23 @@ export function SettingsView({
   onUpdateFactorySettings,
   onUpdateSizes,
   onResetSizes,
+  onUpdateDepartments,
+  onResetDepartments,
   onAddCuttingTable,
   onRenameCuttingTable,
 }) {
   const isAdmin = user?.role === 'admin';
-  const [openSection, setOpenSection] = useState(null); // null | 'account' | 'sizes' | 'tables' | 'audit' | 'factory'
+  const [openSection, setOpenSection] = useState(null); // null | 'account' | 'departments' | 'sizes' | 'tables' | 'audit' | 'factory'
 
   const toggleSection = (key) => {
     setOpenSection((prev) => (prev === key ? null : key));
   };
 
-  // Account Profile state
+  // Account Profile state (for both Admin and Staff)
   const [profileName, setProfileName] = useState(user?.name || '');
   const [profileEmail, setProfileEmail] = useState(user?.email || '');
+  const [profilePassword, setProfilePassword] = useState('');
+  const [profileConfirmPassword, setProfileConfirmPassword] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileError, setProfileError] = useState('');
   const [profileSavedMsg, setProfileSavedMsg] = useState('');
@@ -111,18 +117,32 @@ export function SettingsView({
 
   const handleSaveProfile = async (e) => {
     e.preventDefault();
-    if (!isAdmin || !onUpdateAccountProfile || savingProfile) return;
+    if (!onUpdateAccountProfile || savingProfile) return;
     const cleanName = profileName.trim();
     const cleanEmail = profileEmail.trim();
     if (!cleanName || !cleanEmail) {
       setProfileError('Name and email are both required.');
       return;
     }
+    if (profilePassword && profilePassword.length < 6) {
+      setProfileError('New password must be at least 6 characters.');
+      return;
+    }
+    if (profilePassword !== profileConfirmPassword) {
+      setProfileError('Passwords do not match.');
+      return;
+    }
     setProfileError('');
     setProfileSavedMsg('');
     setSavingProfile(true);
     try {
-      await onUpdateAccountProfile({ name: cleanName, email: cleanEmail });
+      await onUpdateAccountProfile({
+        name: cleanName,
+        email: cleanEmail,
+        ...(profilePassword ? { password: profilePassword } : {}),
+      });
+      setProfilePassword('');
+      setProfileConfirmPassword('');
       setProfileSavedMsg('Account profile updated.');
       setTimeout(() => setProfileSavedMsg(''), 2500);
     } catch (err) {
@@ -156,6 +176,13 @@ export function SettingsView({
   const [savingTables, setSavingTables] = useState(false);
   const [editingTableId, setEditingTableId] = useState(null);
   const [editingTableName, setEditingTableName] = useState('');
+
+  // Departments state
+  const [newDept, setNewDept] = useState('');
+  const [deptError, setDeptError] = useState('');
+  const [savingDepts, setSavingDepts] = useState(false);
+  const [editingDeptIdx, setEditingDeptIdx] = useState(null);
+  const [editingDeptVal, setEditingDeptVal] = useState('');
 
   useEffect(() => {
     setFactoryName(factorySettings.factoryName || '');
@@ -272,6 +299,73 @@ export function SettingsView({
     }
   };
 
+  const applyDepartmentsUpdate = async (nextDepts) => {
+    if (savingDepts || !onUpdateDepartments) return false;
+    setDeptError('');
+    setSavingDepts(true);
+    try {
+      await onUpdateDepartments(nextDepts);
+      return true;
+    } catch (err) {
+      setDeptError(extractFirebaseErrorMessage(err, 'Unable to update departments.'));
+      return false;
+    } finally {
+      setSavingDepts(false);
+    }
+  };
+
+  const handleAddDept = async (e) => {
+    e.preventDefault();
+    const val = newDept.trim();
+    if (!val) {
+      setDeptError('Enter a department name (e.g. Embroidery).');
+      return;
+    }
+    if (staffDepartments.some((d) => d.toLowerCase() === val.toLowerCase())) {
+      setDeptError(`Department "${val}" already exists.`);
+      return;
+    }
+    const ok = await applyDepartmentsUpdate([...staffDepartments, val]);
+    if (ok) setNewDept('');
+  };
+
+  const handleSaveDeptEdit = async (idx) => {
+    const val = editingDeptVal.trim();
+    if (!val) return;
+    if (staffDepartments.some((d, i) => i !== idx && d.toLowerCase() === val.toLowerCase())) {
+      setDeptError(`Department "${val}" already exists.`);
+      return;
+    }
+    const copy = [...staffDepartments];
+    copy[idx] = val;
+    const ok = await applyDepartmentsUpdate(copy);
+    if (ok) {
+      setEditingDeptIdx(null);
+      setEditingDeptVal('');
+    }
+  };
+
+  const handleDeleteDept = async (idx) => {
+    if (staffDepartments.length <= 1) {
+      setDeptError('At least one department must remain.');
+      return;
+    }
+    await applyDepartmentsUpdate(staffDepartments.filter((_, i) => i !== idx));
+  };
+
+  const handleResetDefaultDepts = async () => {
+    if (!onResetDepartments || savingDepts) return;
+    setDeptError('');
+    setSavingDepts(true);
+    try {
+      await onResetDepartments();
+    } catch (err) {
+      setDeptError(extractFirebaseErrorMessage(err, 'Unable to reset default departments.'));
+    } finally {
+      setSavingDepts(false);
+    }
+  };
+
   const handleAddTable = async (e) => {
     e.preventDefault();
     if (!onAddCuttingTable || savingTables) return;
@@ -346,7 +440,6 @@ export function SettingsView({
               label="Account Name"
               value={profileName}
               onChange={(e) => setProfileName(e.target.value)}
-              readOnly={!isAdmin}
             />
             <Input
               id="acc-email"
@@ -354,37 +447,177 @@ export function SettingsView({
               type="email"
               value={profileEmail}
               onChange={(e) => setProfileEmail(e.target.value)}
-              readOnly={!isAdmin}
+            />
+            <Input
+              id="acc-password"
+              label="New Password"
+              type="password"
+              placeholder="Leave blank to keep current"
+              value={profilePassword}
+              onChange={(e) => setProfilePassword(e.target.value)}
+              autoComplete="new-password"
+            />
+            <Input
+              id="acc-confirm-password"
+              label="Confirm New Password"
+              type="password"
+              placeholder="Re-enter new password"
+              value={profileConfirmPassword}
+              onChange={(e) => setProfileConfirmPassword(e.target.value)}
+              autoComplete="new-password"
             />
           </div>
 
-          {isAdmin && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-              <Button type="submit" variant="primary" size="sm" disabled={savingProfile}>
-                {savingProfile ? 'Saving...' : 'Save Profile'}
-              </Button>
-              {profileSavedMsg && (
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    fontSize: 13,
-                    fontWeight: 600,
-                    color: '#065f46',
-                  }}
-                >
-                  <CheckCircle2 size={15} />
-                  {profileSavedMsg}
-                </span>
-              )}
-            </div>
-          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <Button type="submit" variant="primary" size="sm" disabled={savingProfile}>
+              {savingProfile ? 'Saving...' : 'Save Profile'}
+            </Button>
+            {profileSavedMsg && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 13,
+                  fontWeight: 600,
+                  color: '#065f46',
+                }}
+              >
+                <CheckCircle2 size={15} />
+                {profileSavedMsg}
+              </span>
+            )}
+          </div>
         </form>
       </SettingsAccordionCard>
 
       {isAdmin && (
         <>
+          <SettingsAccordionCard
+            id="departments"
+            icon={Layers}
+            title="Staff Departments"
+            summary={`${staffDepartments.length} departments configured (${staffDepartments.slice(0, 3).join(', ')}${staffDepartments.length > 3 ? '…' : ''})`}
+            isOpen={openSection === 'departments'}
+            onToggle={() => toggleSection('departments')}
+            actions={
+              onResetDepartments && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleResetDefaultDepts}
+                  disabled={savingDepts}
+                >
+                  <RotateCcw size={14} />
+                  <span>Reset Defaults</span>
+                </Button>
+              )
+            }
+          >
+            <div className="crm-stack" style={{ gap: 14 }}>
+              {deptError && <div className="ui-alert ui-alert--error">{deptError}</div>}
+
+              <div className="st-size-grid">
+                {staffDepartments.map((dept, idx) => {
+                  const isEditing = editingDeptIdx === idx;
+                  return (
+                    <div key={`${dept}-${idx}`} className="st-size-chip">
+                      {isEditing ? (
+                        <>
+                          <input
+                            className="ui-input ui-input--sm"
+                            style={{ width: 150, height: 28, padding: '0 8px' }}
+                            value={editingDeptVal}
+                            onChange={(e) => setEditingDeptVal(e.target.value)}
+                            aria-label="Edit department"
+                            autoFocus
+                          />
+                          <button
+                            type="button"
+                            className="ui-icon-btn"
+                            disabled={savingDepts}
+                            onClick={() => handleSaveDeptEdit(idx)}
+                            title="Save department"
+                            aria-label="Save department"
+                          >
+                            <Check size={13} color="var(--color-blue-primary)" />
+                          </button>
+                          <button
+                            type="button"
+                            className="ui-icon-btn"
+                            onClick={() => {
+                              setEditingDeptIdx(null);
+                              setEditingDeptVal('');
+                            }}
+                            title="Cancel"
+                            aria-label="Cancel department edit"
+                          >
+                            <X size={13} />
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <span className="st-size-chip__label">{dept}</span>
+                          <button
+                            type="button"
+                            className="ui-icon-btn"
+                            disabled={savingDepts}
+                            onClick={() => {
+                              setEditingDeptIdx(idx);
+                              setEditingDeptVal(dept);
+                            }}
+                            title="Rename department"
+                            aria-label={`Rename department ${dept}`}
+                            style={{ width: 22, height: 22 }}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="ui-icon-btn"
+                            disabled={savingDepts}
+                            onClick={() => handleDeleteDept(idx)}
+                            title="Remove department"
+                            aria-label={`Remove department ${dept}`}
+                            style={{ width: 22, height: 22 }}
+                          >
+                            <Trash2 size={12} color="#b91c1c" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <form
+                onSubmit={handleAddDept}
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: 10,
+                  paddingTop: 12,
+                  borderTop: '1px solid var(--color-border)',
+                  alignItems: 'flex-end',
+                }}
+              >
+                <div style={{ flex: '1 1 220px', maxWidth: 280 }}>
+                  <Input
+                    id="add-dept-input"
+                    size="sm"
+                    label="Add Department"
+                    placeholder="e.g. Embroidery, Quality Control"
+                    value={newDept}
+                    onChange={(e) => setNewDept(e.target.value)}
+                  />
+                </div>
+                <Button type="submit" variant="primary" size="sm" style={{ height: 38 }} disabled={savingDepts}>
+                  <Plus size={15} />
+                  <span>Add Department</span>
+                </Button>
+              </form>
+            </div>
+          </SettingsAccordionCard>
           <SettingsAccordionCard
             id="sizes"
             icon={Ruler}

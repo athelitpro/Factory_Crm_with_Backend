@@ -25,6 +25,7 @@ import {
 import {
   assertPlainObject,
   optionalBoolean,
+  optionalString,
   rejectUnknownKeys,
   requireEmail,
   requireEnum,
@@ -73,9 +74,9 @@ export const createStaffAccount = createCallable('createStaffAccount', { maxInst
   const name = requireNonEmptyString(data.name, 'name', { maxLength: 120 });
   const email = requireEmail(data.email, 'email');
   const authRole = requireEnum(data.authRole, AUTH_ROLES, 'authRole');
-  const roleTitle = requireNonEmptyString(data.role, 'role', { maxLength: 120 });
-  const department = requireEnum(data.department, STAFF_DEPARTMENTS, 'department');
-  const shift = requireEnum(data.shift, STAFF_SHIFTS, 'shift');
+  const roleTitle = optionalString(data.role, 'role', { maxLength: 120 }) || '';
+  const department = requireNonEmptyString(data.department, 'department', { maxLength: 80 });
+  const shift = optionalString(data.shift, 'shift', { maxLength: 80 }) || '';
   const modules =
     authRole === 'admin'
       ? [...STAFF_MODULE_IDS]
@@ -269,17 +270,17 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
     normalizedPatch.authRole = requireEnum(patch.authRole, AUTH_ROLES, 'patch.authRole');
   }
   if (patch.role !== undefined) {
-    normalizedPatch.role = requireNonEmptyString(patch.role, 'patch.role', { maxLength: 120 });
+    normalizedPatch.role = optionalString(patch.role, 'patch.role', { maxLength: 120 }) || '';
   }
   if (patch.department !== undefined) {
-    normalizedPatch.department = requireEnum(
+    normalizedPatch.department = requireNonEmptyString(
       patch.department,
-      STAFF_DEPARTMENTS,
-      'patch.department'
+      'patch.department',
+      { maxLength: 80 }
     );
   }
   if (patch.shift !== undefined) {
-    normalizedPatch.shift = requireEnum(patch.shift, STAFF_SHIFTS, 'patch.shift');
+    normalizedPatch.shift = optionalString(patch.shift, 'patch.shift', { maxLength: 80 }) || '';
   }
   if (patch.status !== undefined) {
     normalizedPatch.status = requireEnum(patch.status, STAFF_STATUSES, 'patch.status');
@@ -540,6 +541,113 @@ export const resendStaffPasswordSetupEmail = createCallable(
     return {
       staffId,
       sent: Boolean(emailResult?.sent),
+    };
+  }
+);
+
+export const updateOwnProfile = createCallable(
+  'updateOwnProfile',
+  { maxInstances: 2 },
+  async (request) => {
+    const caller = requireRole(request, ['admin', 'staff']);
+    const data = assertPlainObject(request.data, 'request');
+    rejectUnknownKeys(data, ['name', 'email', 'password'], 'updateOwnProfile');
+
+    const name = requireNonEmptyString(data.name, 'name', { maxLength: 120 });
+    const email = requireEmail(data.email, 'email');
+    let password = '';
+    if (data.password !== undefined && data.password !== null && data.password !== '') {
+      password = requireNonEmptyString(data.password, 'password', { maxLength: 128 });
+      if (password.length < 6) {
+        throw new HttpsError('invalid-argument', 'Password must be at least 6 characters.');
+      }
+    }
+
+    const db = getFirestore();
+    const auth = getAuth();
+    const now = new Date().toISOString();
+
+    let targetStaffId = caller.staffId || null;
+    let emailChanged = false;
+    let nameChanged = false;
+
+    await db.runTransaction(async (tx) => {
+      const actor = await resolveStaffActor(tx, db, caller);
+      targetStaffId = actor.staffId;
+      const staffRef = db.collection('staff').doc(targetStaffId);
+      const staffSnap = await tx.get(staffRef);
+      if (!staffSnap.exists) {
+        throw new HttpsError('not-found', 'Staff profile not found.');
+      }
+      const existing = staffSnap.data();
+
+      if (email !== existing.email) {
+        const dupEmailSnap = await tx.get(
+          db.collection('staff').where('email', '==', email).limit(2)
+        );
+        if (dupEmailSnap.docs.some((d) => d.id !== targetStaffId)) {
+          throw new HttpsError(
+            'already-exists',
+            `Email ${email} is already in use by another account.`
+          );
+        }
+        emailChanged = true;
+      }
+
+      if (name !== existing.name) {
+        nameChanged = true;
+      }
+
+      tx.update(staffRef, {
+        name,
+        email,
+        updatedAt: now,
+      });
+
+      writeAuditAndActivity(tx, db, {
+        actor,
+        timestamp: now,
+        audit: {
+          category: 'Staff',
+          actionType: 'own_profile_updated',
+          actionLabel: 'Updated own account profile',
+          crmSection: 'Settings',
+          partyName: null,
+          orderNumber: null,
+          affectedRecord: name,
+          previousValue: `${existing.name} (${existing.email})`,
+          newValue: `${name} (${email})${password ? ' · password changed' : ''}`,
+          description: `${name} updated their own account profile.`,
+        },
+        activity: {
+          type: 'staff_updated',
+          message: `${name} updated their account profile`,
+          entityId: targetStaffId,
+        },
+      });
+    });
+
+    const authUpdate = {};
+    if (nameChanged) authUpdate.displayName = name;
+    if (emailChanged) authUpdate.email = email;
+    if (password) authUpdate.password = password;
+
+    if (Object.keys(authUpdate).length > 0) {
+      try {
+        await auth.updateUser(caller.uid, authUpdate);
+      } catch (err) {
+        if (err?.code === 'auth/email-already-exists') {
+          throw new HttpsError('already-exists', `Email ${email} is already registered.`);
+        }
+        throw new HttpsError('internal', `Failed to update Auth profile: ${err?.message || 'Unknown error'}`);
+      }
+    }
+
+    return {
+      staffId: targetStaffId,
+      name,
+      email,
+      passwordUpdated: Boolean(password),
     };
   }
 );

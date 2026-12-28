@@ -33,7 +33,7 @@ import {
   isFirebaseConfigured,
   storage,
 } from '../../../../shared/firebase';
-import { DEFAULT_STAGES, GARMENT_SIZES, MEDIA_LIMITS } from '../../../../shared/constants';
+import { DEFAULT_STAGES, GARMENT_SIZES, MEDIA_LIMITS, STAFF_DEPARTMENTS } from '../../../../shared/constants';
 import { validateMediaFile } from './crmRepository';
 
 export const AUDIT_LOGS_PAGE_SIZE = 200;
@@ -262,6 +262,11 @@ export function subscribeFactoryWorkspace(role, handlers) {
             Array.isArray(data.garmentSizes) && data.garmentSizes.length > 0
               ? data.garmentSizes
               : GARMENT_SIZES
+          );
+          handlers.onStaffDepartments?.(
+            Array.isArray(data.staffDepartments) && data.staffDepartments.length > 0
+              ? data.staffDepartments
+              : STAFF_DEPARTMENTS
           );
         }
         markReady('factorySettings');
@@ -608,12 +613,15 @@ export const factoryApi = {
   createStaffAccount: (payload) => callFunction('createStaffAccount', payload),
   updateStaffAccount: (staffId, patch) =>
     callFunction('updateStaffAccount', { staffId, patch }),
+  updateOwnProfile: (payload) => callFunction('updateOwnProfile', payload),
   resendStaffPasswordSetupEmail: (staffId) =>
     callFunction('resendStaffPasswordSetupEmail', { staffId }),
 
   updateFactorySettings: (patch) => callFunction('updateFactorySettings', patch),
   updateGarmentSizes: (garmentSizes) =>
     callFunction('updateGarmentSizes', { garmentSizes }),
+  updateStaffDepartments: (staffDepartments) =>
+    callFunction('updateStaffDepartments', { staffDepartments }),
 
   markMessageReviewed: (messageId) =>
     callFunction('markMessageReviewed', { messageId }),
