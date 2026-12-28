@@ -18,6 +18,7 @@ import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import { Badge } from '../components/ui/Badge';
 import { ProductTypeIcon } from '../components/ui/ProductTypeIcon';
+import { SearchableSelect } from '../components/ui/SearchableSelect';
 import {
   CUSTOMER_SEGMENTS,
   PRODUCT_TYPES,
@@ -489,6 +490,44 @@ export function NewOrderView({
     { label: 'In a week', value: addDaysFromTodayISO(7) },
   ];
 
+  const partyOptions = customers.map((c) => ({
+    value: c.id,
+    label: `${c.name}${c.city ? ` (${c.city})` : ''}`,
+    sublabel: [c.contactPerson, c.phone].filter(Boolean).join(' · '),
+  }));
+
+  const staffNameSet = new Set();
+  const addStaffOpt = (n) => {
+    const clean = String(n || '').trim();
+    if (clean) staffNameSet.add(clean);
+  };
+  staffList.forEach((s) => addStaffOpt(s.name));
+  orders.forEach((o) => {
+    addStaffOpt(o.designer);
+    addStaffOpt(o.cuttingMaster);
+  });
+  const staffOptions = Array.from(staffNameSet)
+    .sort((a, b) => a.localeCompare(b))
+    .map((n) => {
+      const stf = staffList.find((s) => s.name === n);
+      return {
+        value: n,
+        label: n,
+        sublabel: stf?.department || undefined,
+      };
+    });
+
+  const formatShortSummaryDate = (iso) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || '')) return iso || '—';
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-IN', {
+      timeZone: 'UTC',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+  };
+
   return (
     <div className="crm-stack">
       <div className="cmd-header">
@@ -542,15 +581,14 @@ export function NewOrderView({
             }
           >
             <div className="crm-stack" style={{ gap: 14 }}>
-              <Input
-                id="no-order-title"
-                label="Order Title"
-                placeholder="e.g. Matchday Sublimated Kit (T-shirt, Shorts & Tracks)"
-                value={orderTitle}
-                onChange={(e) => setOrderTitle(e.target.value)}
-              />
-
-              <div className="form-grid-2">
+              <div className="no-top-row">
+                <Input
+                  id="no-order-title"
+                  label="Order Title"
+                  placeholder="e.g. Matchday Sublimated Kit (T-shirt, Shorts & Tracks)"
+                  value={orderTitle}
+                  onChange={(e) => setOrderTitle(e.target.value)}
+                />
                 <Input
                   id="no-order-no"
                   label="Order Number"
@@ -575,27 +613,20 @@ export function NewOrderView({
 
               <div className="form-grid-2">
                 {customerMode === 'existing' ? (
-                  <div className="ui-field">
-                    <label className="ui-field__label" htmlFor="no-party-select">
-                      Party Name
-                    </label>
-                    <select
-                      id="no-party-select"
-                      className="ui-input ui-select"
-                      value={customerId}
-                      onChange={(e) => handleSelectCustomer(e.target.value)}
-                    >
-                      {customers.length === 0 ? (
-                        <option value="">No registered customers yet — switch to New Party</option>
-                      ) : (
-                        customers.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name} ({c.city || 'India'})
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </div>
+                  <SearchableSelect
+                    id="no-party-select"
+                    label="Party Name"
+                    value={customerId}
+                    options={partyOptions}
+                    placeholder={
+                      customers.length === 0
+                        ? 'No registered customers — switch to New Party'
+                        : 'Type to search party...'
+                    }
+                    allowCustom={false}
+                    onSelectOption={(opt) => handleSelectCustomer(opt.value)}
+                    emptyText="No matching parties found"
+                  />
                 ) : (
                   <Input
                     id="no-party-new"
@@ -646,17 +677,25 @@ export function NewOrderView({
               )}
 
               <div className="form-grid-2">
-                <Input
+                <SearchableSelect
                   id="no-designer"
                   label="Designer"
                   value={designer}
-                  onChange={(e) => setDesigner(e.target.value)}
+                  options={staffOptions}
+                  placeholder="Type or select designer..."
+                  allowCustom={true}
+                  onChange={setDesigner}
+                  emptyText="No matching staff — keep typing to use custom name"
                 />
-                <Input
+                <SearchableSelect
                   id="no-cutting-master"
                   label="Cutting Master"
                   value={cuttingMaster}
-                  onChange={(e) => setCuttingMaster(e.target.value)}
+                  options={staffOptions}
+                  placeholder="Type or select cutting master..."
+                  allowCustom={true}
+                  onChange={setCuttingMaster}
+                  emptyText="No matching staff — keep typing to use custom name"
                 />
               </div>
 
@@ -705,30 +744,22 @@ export function NewOrderView({
               <div className="no-priority-box">
                 <div>
                   <div className="no-priority-box__label">
-                    Auto Priority ·{' '}
+                    Auto priority:{' '}
                     <span style={{ color: 'var(--color-blue-primary)' }}>{finalPriority}</span>
                   </div>
                   <div style={{ fontSize: 12.5, color: 'var(--color-ink-secondary)', marginTop: 2 }}>
                     Calculated from delivery date.
                   </div>
                 </div>
-                <label
-                  htmlFor="no-mark-urgent"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 7,
-                    fontSize: 13,
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                  }}
-                >
+                <label htmlFor="no-mark-urgent" className="no-switch">
                   <input
                     id="no-mark-urgent"
                     type="checkbox"
+                    className="no-switch__input"
                     checked={markUrgent}
                     onChange={(e) => setMarkUrgent(e.target.checked)}
                   />
+                  <span className="no-switch__track" aria-hidden="true" />
                   <span>Mark urgent anyway</span>
                 </label>
               </div>
@@ -941,233 +972,174 @@ export function NewOrderView({
         </div>
 
         {/* Right Sticky Order Summary */}
-        <aside className="no-summary-card">
-          <div className="os-header">
+        <aside className="no-summary-card no-summary-card--v2">
+          <div className="os-hero">
             <div>
-              <h2 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: 'var(--color-ink-primary)' }}>
-                Order Summary
-              </h2>
-              <div style={{ fontSize: 12, color: 'var(--color-ink-muted)', marginTop: 2 }}>
-                Review order details before saving
-              </div>
+              <h2 className="os-hero__title">Order Summary</h2>
+              <p className="os-hero__sub">Review order details before saving</p>
             </div>
-            <Badge tone={grandTotal > 0 ? 'success' : 'blue'}>
-              <CheckCircle2 size={12} />
-              <span>{grandTotal > 0 ? 'Ready to Save' : 'Ready to Review'}</span>
-            </Badge>
-          </div>
 
-          <div className="os-id-row">
-            <div className="os-id-left">
-              <span className="os-ord-num">{orderNumber || 'ORD-—'}</span>
-              <span className="os-bill-sep" aria-hidden="true" />
-              <span className="os-bill-text">
-                Bill No.<strong>{billNo || '—'}</strong>
+            <div className="os-hero__id">
+              <span className="os-hero__ord">{orderNumber || 'ORD-—'}</span>
+              <span className="os-hero__bill">Bill No. {billNo || '—'}</span>
+            </div>
+
+            <div className="os-hero__pills">
+              <span
+                className={`os-hero__pill ${
+                  finalPriority === 'Urgent' ? 'os-hero__pill--urgent' : ''
+                }`}
+              >
+                {finalPriority} Priority
+              </span>
+              <span className="os-hero__pill os-hero__pill--blue">
+                {grandTotal > 0 ? 'Ready to Save' : 'Ready to Review'}
               </span>
             </div>
-            <Badge
-              tone={
-                finalPriority === 'Urgent'
-                  ? 'danger'
-                  : finalPriority === 'High'
-                  ? 'warning'
-                  : 'blue'
-              }
-            >
-              <Flag size={11} />
-              <span>{finalPriority} Priority</span>
-            </Badge>
           </div>
 
-          <div className="os-section">
-            <div className="os-section__title">
-              <Users size={15} color="var(--color-ink-secondary)" />
-              <span>Customer &amp; Product</span>
-            </div>
-            <div className="os-box os-cust-grid">
-              <div className="os-cust-rows">
+          <div className="os-body">
+            <div className="os-kv-list">
+              <div className="os-kv-row">
                 <span>Party Name</span>
                 <strong>{resolvedPartyName || 'Not entered'}</strong>
+              </div>
+              <div className="os-kv-row">
                 <span>Products</span>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                  {garmentBreakdowns.map((g) => (
-                    <Badge key={g.productType} tone="blue">
-                      <ProductTypeIcon type={g.productType} size={12} />
-                      <span>
-                        {g.productType}
-                        {g.grandTotal > 0 ? ` (${g.grandTotal})` : ''}
-                      </span>
-                    </Badge>
-                  ))}
-                </div>
+                <strong>
+                  {garmentBreakdowns
+                    .map((g) => `${g.productType}${g.grandTotal > 0 ? ` (${g.grandTotal})` : ''}`)
+                    .join(', ')}
+                </strong>
+              </div>
+              <div className="os-kv-row">
                 <span>Placed By</span>
                 <strong>{orderPlacedBy || '—'}</strong>
               </div>
-              <div className="os-product-tile" aria-hidden="true" style={{ overflow: 'hidden' }}>
-                {pendingImages[0]?.previewUrl ? (
-                  <img
-                    src={pendingImages[0].previewUrl}
-                    alt=""
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                  />
-                ) : (
-                  <ProductTypeIcon type={selectedTypes[0] || 'T-shirt'} size={26} />
-                )}
+              <div className="os-kv-row">
+                <span>Designer</span>
+                <strong>{designer || '—'}</strong>
+              </div>
+              <div className="os-kv-row">
+                <span>Cutting Master</span>
+                <strong>{cuttingMaster || '—'}</strong>
               </div>
             </div>
-          </div>
 
-          <div className="os-section">
-            <div className="os-section__title">
-              <Layers size={15} color="var(--color-ink-secondary)" />
-              <span>Production Assignments</span>
-            </div>
-            <div className="os-assign-grid">
-              <div className="os-assign-card">
-                <span className="os-assign-avatar" aria-hidden="true">
-                  <User size={14} />
-                </span>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {designer || '—'}
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--color-ink-muted)' }}>Designer</div>
-                </div>
-              </div>
-              <div className="os-assign-card">
-                <span className="os-assign-avatar" aria-hidden="true">
-                  <User size={14} />
-                </span>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {cuttingMaster || '—'}
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--color-ink-muted)' }}>Cutting Master</div>
-                </div>
-              </div>
-            </div>
-          </div>
+            <div className="os-divider" />
 
-          <div className="os-section">
-            <div className="os-section__title">
-              <Calendar size={15} color="var(--color-ink-secondary)" />
-              <span>Important Dates</span>
-            </div>
-            <div className="os-dates-grid">
-              <div className="os-date-card">
-                <span className="os-date-card__label">Party Booking</span>
-                <span className="os-date-card__val">{partyBookingDate || '—'}</span>
+            <div className="os-kv-list">
+              <div className="os-kv-row">
+                <span>Party Booking</span>
+                <strong>{formatShortSummaryDate(partyBookingDate)}</strong>
               </div>
-              <div className="os-date-card">
-                <span className="os-date-card__label">Factory Booking</span>
-                <span className="os-date-card__val">{factoryBookingDate || '—'}</span>
+              <div className="os-kv-row">
+                <span>Factory Booking</span>
+                <strong>{formatShortSummaryDate(factoryBookingDate)}</strong>
               </div>
-              <div className="os-date-card os-date-card--highlight">
-                <span className="os-date-card__label">
-                  <Truck size={11} color="var(--color-blue-primary)" /> Delivery Date
-                </span>
-                <span className="os-date-card__val">{dueDate || 'No date'}</span>
+              <div className="os-kv-row">
+                <span>Delivery Date</span>
+                <strong style={{ color: 'var(--color-blue-primary)' }}>
+                  {dueDate ? formatShortSummaryDate(dueDate) : 'No date'}
+                </strong>
               </div>
             </div>
-          </div>
 
-          <div className="os-section">
-            <div className="os-section__title">
-              <Box size={15} color="var(--color-ink-secondary)" />
-              <span>Order Quantity</span>
-            </div>
-            <div className={`os-qty-box ${grandTotal === 0 ? 'os-qty-box--empty' : ''}`}>
-              <div className="os-qty-box__top">
-                <span>Total Quantity</span>
-                <span className="os-qty-box__num">{grandTotal.toLocaleString()}</span>
-              </div>
-              <div className="os-qty-box__sub">
-                {grandTotal === 0 ? (
-                  <>
-                    <AlertCircle size={13} />
-                    <span>No quantities added yet. Complete the size sheet before saving.</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 size={13} color="var(--color-blue-primary)" />
-                    <span>Moves together as 1 order through {stages.length} stages.</span>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {dailyLimit !== null && (
-            <div
-              className={`os-qty-box ${exceedsDailyLimit ? 'os-qty-box--limit-exceeded' : ''}`}
-              style={{
-                borderColor: exceedsDailyLimit ? '#fca5a5' : undefined,
-                background: exceedsDailyLimit ? '#fef2f2' : undefined,
-              }}
-            >
-              <div className="os-qty-box__top" style={{ fontSize: 12.5 }}>
-                <span>Daily Order Limit ({factoryBookingDate})</span>
-                <span
-                  style={{
-                    fontWeight: 800,
-                    color: exceedsDailyLimit ? '#b91c1c' : 'var(--color-ink-primary)',
-                  }}
-                >
-                  {bookedPiecesForDate + grandTotal} / {dailyLimit} pcs
-                </span>
-              </div>
-              <div
-                style={{
-                  height: 6,
-                  borderRadius: 9999,
-                  background: '#e2e8f0',
-                  overflow: 'hidden',
-                  margin: '8px 0',
-                }}
-              >
+            {dailyLimit !== null && (
+              <>
+                <div className="os-divider" />
                 <div
                   style={{
-                    height: '100%',
-                    width: `${Math.min(100, Math.round(((bookedPiecesForDate + grandTotal) / dailyLimit) * 100))}%`,
-                    background: exceedsDailyLimit
-                      ? '#dc2626'
-                      : remainingPieces <= Math.max(20, dailyLimit * 0.1)
-                      ? '#d97706'
-                      : 'var(--color-blue-primary)',
-                    transition: 'width 0.2s ease',
+                    borderColor: exceedsDailyLimit ? '#fca5a5' : undefined,
                   }}
-                />
-              </div>
-              <div className="os-qty-box__sub" style={{ color: exceedsDailyLimit ? '#b91c1c' : undefined }}>
-                {exceedsDailyLimit ? (
-                  <>
-                    <AlertCircle size={13} style={{ flexShrink: 0 }} />
-                    <span>
-                      Exceeds daily limit by {(bookedPiecesForDate + grandTotal - dailyLimit).toLocaleString()} pcs (only{' '}
-                      {remainingPieces} pcs left today). Update limit in Admin Settings.
+                >
+                  <div className="os-qty-box__top" style={{ fontSize: 12.5 }}>
+                    <span style={{ fontWeight: 700 }}>Daily Order Limit ({factoryBookingDate})</span>
+                    <span
+                      style={{
+                        fontWeight: 800,
+                        color: exceedsDailyLimit ? '#b91c1c' : 'var(--color-ink-primary)',
+                      }}
+                    >
+                      {bookedPiecesForDate + grandTotal} / {dailyLimit} pcs
                     </span>
-                  </>
-                ) : (
-                  <span>
-                    {bookedPiecesForDate} booked today · <strong>{remainingPieces} pcs</strong> remaining before this order.
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
+                  </div>
+                  <div
+                    style={{
+                      height: 6,
+                      borderRadius: 9999,
+                      background: '#e2e8f0',
+                      overflow: 'hidden',
+                      margin: '8px 0',
+                    }}
+                  >
+                    <div
+                      style={{
+                        height: '100%',
+                        width: `${Math.min(100, Math.round(((bookedPiecesForDate + grandTotal) / dailyLimit) * 100))}%`,
+                        background: exceedsDailyLimit
+                          ? '#dc2626'
+                          : remainingPieces <= Math.max(20, dailyLimit * 0.1)
+                          ? '#d97706'
+                          : 'var(--color-blue-primary)',
+                        transition: 'width 0.2s ease',
+                      }}
+                    />
+                  </div>
+                  <div className="os-qty-box__sub" style={{ color: exceedsDailyLimit ? '#b91c1c' : undefined }}>
+                    {exceedsDailyLimit ? (
+                      <>
+                        <AlertCircle size={13} style={{ flexShrink: 0 }} />
+                        <span>
+                          Exceeds daily limit by {(bookedPiecesForDate + grandTotal - dailyLimit).toLocaleString()} pcs (only{' '}
+                          {remainingPieces} pcs left today). Update limit in Admin Settings.
+                        </span>
+                      </>
+                    ) : (
+                      <span>
+                        {bookedPiecesForDate} booked today · <strong>{remainingPieces} pcs</strong> remaining before this order.
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
 
-          <Button
-            type="submit"
-            variant={grandTotal > 0 && !exceedsDailyLimit ? 'primary' : 'secondary'}
-            size="lg"
-            fullWidth
-            loading={submitting}
-            disabled={submitting || exceedsDailyLimit}
-            style={{ borderRadius: '12px' }}
-          >
-            <Save size={16} />
-            <span>{submitting ? 'Saving Order...' : 'Save order'}</span>
-          </Button>
+            <div className={grandTotal === 0 ? 'os-qty-card--warn' : 'os-qty-card--ok'}>
+              <div className="os-qty-box__top" style={{ marginBottom: 6 }}>
+                <span style={{ fontSize: 13, fontWeight: 700 }}>Total Quantity</span>
+                <span
+                  className="os-qty-box__num"
+                  style={{
+                    fontSize: 28,
+                    fontWeight: 800,
+                    lineHeight: 1,
+                    color: grandTotal === 0 ? '#92400e' : 'var(--color-blue-primary)',
+                  }}
+                >
+                  {grandTotal.toLocaleString()}
+                </span>
+              </div>
+              <div style={{ fontSize: 12, lineHeight: 1.4 }}>
+                {grandTotal === 0
+                  ? 'No quantities added yet. Complete the size sheet before saving.'
+                  : `Moves together as 1 order through ${stages.length} stages.`}
+              </div>
+
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                fullWidth
+                loading={submitting}
+                disabled={submitting || exceedsDailyLimit}
+                style={{ borderRadius: '10px', marginTop: 12 }}
+              >
+                <Save size={16} />
+                <span>{submitting ? 'Saving Order...' : 'Save order'}</span>
+              </Button>
+            </div>
+          </div>
         </aside>
       </form>
     </div>
