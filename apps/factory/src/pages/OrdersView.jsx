@@ -139,9 +139,14 @@ export function OrdersView({
     });
   }, [orders, filterParty, searchQuery, customers]);
 
+  const isTodaySelected = dateMode === 'date' && selectedDate === todayIso;
+
   const filteredOrders = useMemo(() => {
     const list = baseFiltered.filter((o) => {
       if (dateMode === 'overdue') return Boolean(o.dueDate && o.dueDate < todayIso);
+      if (isTodaySelected) {
+        return o.dueDate === todayIso || Boolean(o.dueDate && o.dueDate < todayIso);
+      }
       if (dateMode === 'date') return o.dueDate === selectedDate;
       return true;
     });
@@ -152,9 +157,32 @@ export function OrdersView({
       if (da !== db) return da.localeCompare(db);
       return String(a.id || '').localeCompare(String(b.id || ''));
     });
-  }, [baseFiltered, dateMode, selectedDate, todayIso]);
+  }, [baseFiltered, dateMode, isTodaySelected, selectedDate, todayIso]);
 
   const dayGroups = useMemo(() => {
+    if (isTodaySelected) {
+      const overdueOrders = filteredOrders.filter(
+        (o) => Boolean(o.dueDate && o.dueDate < todayIso)
+      );
+      const dueTodayOrders = filteredOrders.filter((o) => o.dueDate === todayIso);
+      if (overdueOrders.length > 0) {
+        return [
+          {
+            dateKey: 'today-overdue',
+            label: 'Overdue Orders',
+            isOverdueGroup: true,
+            orders: overdueOrders,
+          },
+          {
+            dateKey: todayIso,
+            label: `Due Today — ${formatLongDate(todayIso)}`,
+            isOverdueGroup: false,
+            orders: dueTodayOrders,
+          },
+        ];
+      }
+    }
+
     if (dateMode !== 'all') {
       return [
         {
@@ -163,6 +191,7 @@ export function OrdersView({
             dateMode === 'overdue'
               ? 'Overdue Orders'
               : formatLongDate(selectedDate),
+          isOverdueGroup: dateMode === 'overdue',
           orders: filteredOrders,
         },
       ];
@@ -175,13 +204,17 @@ export function OrdersView({
         groups.set(key, {
           dateKey: key,
           label: o.dueDate ? formatLongDate(o.dueDate) : 'No Due Date',
+          isOverdueGroup: Boolean(o.dueDate && o.dueDate < todayIso),
           orders: [],
         });
       }
       groups.get(key).orders.push(o);
     });
     return Array.from(groups.values());
-  }, [dateMode, selectedDate, filteredOrders]);
+  }, [dateMode, isTodaySelected, selectedDate, todayIso, filteredOrders]);
+
+  const hasSplitTodayCards =
+    isTodaySelected && dayGroups.length > 1;
 
   const overallTotals = useMemo(() => {
     return filteredOrders.reduce(
@@ -212,20 +245,32 @@ export function OrdersView({
       { qty: 0, tshirts: 0, tracks: 0, shorts: 0, jackets: 0 }
     );
 
+    const showCardHeader = dateMode === 'all' || hasSplitTodayCards;
+
     return (
       <Card
         key={group.dateKey}
         noPadding
-        title={dateMode === 'all' ? group.label : undefined}
+        title={showCardHeader ? group.label : undefined}
         actions={
-          dateMode === 'all' ? (
+          showCardHeader ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Badge tone="neutral">{group.orders.length} orders</Badge>
+              <Badge tone={group.isOverdueGroup ? 'danger' : 'neutral'}>
+                {group.orders.length} {group.isOverdueGroup ? 'overdue' : group.orders.length === 1 ? 'order' : 'orders'}
+              </Badge>
               <Badge tone="blue">{totals.qty} pcs</Badge>
             </div>
           ) : undefined
         }
       >
+        {group.orders.length === 0 ? (
+          <div className="ui-empty" style={{ padding: '28px 20px' }}>
+            <div className="ui-empty__title">No orders due today</div>
+            <p style={{ fontSize: 13, color: 'var(--color-ink-muted)', marginTop: 4 }}>
+              All active today-screen attention is on the overdue orders above.
+            </p>
+          </div>
+        ) : (
         <div className="ui-table-wrap">
           <table className="ui-table ord-dispatch-table">
             <thead>
@@ -281,13 +326,16 @@ export function OrdersView({
                     <td className="ord-num-col">{g.shorts || '—'}</td>
                     <td className="ord-num-col">{g.jackets || '—'}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>
-                      <span
-                        className={
-                          isOverdue ? 'ord-dispatch-date--overdue' : undefined
-                        }
-                      >
-                        {formatDisplayDate(order.dueDate)}
-                      </span>
+                      {isOverdue ? (
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <Badge tone="danger">Overdue</Badge>
+                          <span className="ord-dispatch-date--overdue">
+                            {formatDisplayDate(order.dueDate)}
+                          </span>
+                        </div>
+                      ) : (
+                        <span>{formatDisplayDate(order.dueDate)}</span>
+                      )}
                     </td>
                     <td>{order.designer || '—'}</td>
                     <td>
@@ -319,6 +367,7 @@ export function OrdersView({
             </tfoot>
           </table>
         </div>
+        )}
       </Card>
     );
   };
@@ -330,7 +379,11 @@ export function OrdersView({
         <div>
           <h1 className="cmd-title">Orders — Dispatch Schedule</h1>
           <p className="cmd-subtitle">
-            {dateMode === 'date'
+            {isTodaySelected
+              ? overdueCount > 0
+                ? `Orders due for completion & dispatch on ${formatLongDate(selectedDate)}, plus ${overdueCount} overdue open ${overdueCount === 1 ? 'order' : 'orders'}.`
+                : `Orders due for completion & dispatch on ${formatLongDate(selectedDate)}.`
+              : dateMode === 'date'
               ? `Orders due for completion & dispatch on ${formatLongDate(selectedDate)}.`
               : dateMode === 'overdue'
               ? 'Open orders past their scheduled delivery date.'
