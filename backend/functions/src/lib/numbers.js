@@ -11,7 +11,7 @@ async function orderIdExists(tx, db, orderId) {
   return activeSnap.exists || archivedSnap.exists;
 }
 
-async function billNoExists(tx, db, billNo) {
+export async function billNoExists(tx, db, billNo) {
   const [activeSnap, archivedBillNoSnap, archivedBillNumberSnap] = await Promise.all([
     tx.get(db.collection('orders').where('billNo', '==', billNo).limit(1)),
     tx.get(db.collection('archivedOrders').where('billNo', '==', billNo).limit(1)),
@@ -85,7 +85,7 @@ export async function peekNextOrderAndBillNumbers(db) {
 export async function allocateOrderAndBillNumbers(
   tx,
   db,
-  { requestedOrderNumber = null, requestedBillNo = null, now }
+  { requestedOrderNumber = null, requestedBillNo = null, allowEmptyBillNo = false, now }
 ) {
   const counter = await readCounterSeed(tx, db);
   let nextOrderNumCursor = counter.lastOrderNumber;
@@ -149,6 +149,8 @@ export async function allocateOrderAndBillNumbers(
         countersChanged = true;
       }
     }
+  } else if (allowEmptyBillNo) {
+    finalBillNo = '';
   } else {
     nextBillNumCursor += 1;
     while (await billNoExists(tx, db, `AP-${nextBillNumCursor}`)) {

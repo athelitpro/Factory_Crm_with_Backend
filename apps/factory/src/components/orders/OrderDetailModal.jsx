@@ -102,6 +102,16 @@ export function OrderDetailModal({
   const [orderDocuments, setOrderDocuments] = useState(() => order?.documents || []);
   const [sizeGrid, setSizeGrid] = useState(() => order?.sizeGrid || { half: {}, full: {} });
   const [editingQty, setEditingQty] = useState(false);
+  const [editingDetails, setEditingDetails] = useState(false);
+  const [billNo, setBillNo] = useState(order?.billNo || '');
+  const [title, setTitle] = useState(order?.title || '');
+  const [orderPlacedBy, setOrderPlacedBy] = useState(order?.orderPlacedBy || '');
+  const [designer, setDesigner] = useState(order?.designer || '');
+  const [cuttingMaster, setCuttingMaster] = useState(order?.cuttingMaster || '');
+  const [partyBookingDate, setPartyBookingDate] = useState(order?.partyBookingDate || '');
+  const [factoryBookingDate, setFactoryBookingDate] = useState(order?.factoryBookingDate || '');
+  const [dueDate, setDueDate] = useState(order?.dueDate || '');
+  const [markUrgent, setMarkUrgent] = useState(order?.priority === 'Urgent');
   const [tableModalOpen, setTableModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('details'); // 'details' | 'sheet'
 
@@ -124,6 +134,16 @@ export function OrderDetailModal({
       setOrderDocuments(Array.isArray(order.documents) ? order.documents : []);
       setSizeGrid(order.sizeGrid || { half: {}, full: {} });
       setEditingQty(false);
+      setEditingDetails(false);
+      setBillNo(order.billNo || '');
+      setTitle(order.title || '');
+      setOrderPlacedBy(order.orderPlacedBy || '');
+      setDesigner(order.designer || '');
+      setCuttingMaster(order.cuttingMaster || '');
+      setPartyBookingDate(order.partyBookingDate || '');
+      setFactoryBookingDate(order.factoryBookingDate || '');
+      setDueDate(order.dueDate || '');
+      setMarkUrgent(order.priority === 'Urgent');
       setActiveTab('details');
       setModalError('');
       setUploadProgressText('');
@@ -147,6 +167,7 @@ export function OrderDetailModal({
   const assignedStaff = staffList.find((s) => s.id === assignedStaffId);
   const isAdmin = userRole === 'admin';
   const canEditOrder = hasClientPermission(userRole, permissions, 'orders.edit');
+  const canEditBookingMeta = isAdmin || hasClientPermission(userRole, permissions, 'production.override');
   const canAdvanceStage = hasClientPermission(userRole, permissions, 'production.advance');
   const canDispatch = hasClientPermission(userRole, permissions, 'dispatch.complete');
   const canAssignCutting = hasClientPermission(userRole, permissions, 'cutting.assign');
@@ -307,10 +328,39 @@ export function OrderDetailModal({
     };
   };
 
+  const normalizedBillInput = billNo.trim().toUpperCase();
+  const duplicateBillError =
+    normalizedBillInput &&
+    orders.some(
+      (o) =>
+        o.id !== order.id &&
+        String(o.billNo || '').trim().toUpperCase() === normalizedBillInput
+    )
+      ? `Bill no ${normalizedBillInput} already exists.`
+      : '';
+
   const handleSave = async () => {
     if (isBusy) return;
     if (grandTotal <= 0) {
       setModalError('Order quantity must be greater than 0 pieces.');
+      return;
+    }
+
+    const cleanBillNo = billNo.trim().toUpperCase();
+    if (cleanBillNo && (!/^[A-Z0-9-]+$/.test(cleanBillNo) || cleanBillNo.length > 32)) {
+      setModalError('Bill no may only contain letters, numbers, and hyphens (max 32 characters).');
+      return;
+    }
+    if (duplicateBillError) {
+      setModalError(duplicateBillError);
+      return;
+    }
+    if (canEditBookingMeta && !title.trim()) {
+      setModalError('Order title cannot be empty.');
+      return;
+    }
+    if (canEditBookingMeta && !dueDate) {
+      setModalError('Delivery date is required.');
       return;
     }
 
@@ -328,6 +378,37 @@ export function OrderDetailModal({
         attentionReason: attentionFlag ? attentionReason : '',
         sizeGrid,
       };
+
+      if (cleanBillNo !== String(order.billNo || '').trim().toUpperCase()) {
+        patch.billNo = cleanBillNo;
+      }
+
+      if (canEditBookingMeta) {
+        if (title.trim() !== String(order.title || '').trim()) {
+          patch.title = title.trim();
+        }
+        if (orderPlacedBy.trim() !== String(order.orderPlacedBy || '').trim()) {
+          patch.orderPlacedBy = orderPlacedBy.trim();
+        }
+        if (designer.trim() !== String(order.designer || '').trim()) {
+          patch.designer = designer.trim();
+        }
+        if (cuttingMaster.trim() !== String(order.cuttingMaster || '').trim()) {
+          patch.cuttingMaster = cuttingMaster.trim();
+        }
+        if (partyBookingDate && partyBookingDate !== (order.partyBookingDate || '')) {
+          patch.partyBookingDate = partyBookingDate;
+        }
+        if (factoryBookingDate && factoryBookingDate !== (order.factoryBookingDate || '')) {
+          patch.factoryBookingDate = factoryBookingDate;
+        }
+        if (dueDate && dueDate !== (order.dueDate || '')) {
+          patch.dueDate = dueDate;
+        }
+        if (markUrgent !== (order.priority === 'Urgent')) {
+          patch.markUrgent = markUrgent;
+        }
+      }
 
       if (isAdmin && assignedStaffId !== (order.assignedStaffId || '')) {
         patch.assignedStaffId = assignedStaffId;
@@ -790,39 +871,179 @@ export function OrderDetailModal({
           )}
 
           {/* 3-Column Spec Summary Card */}
-          <div className="od-specs-card">
-            <div>
-              <div className="od-spec__label">Party Name</div>
-              <div className="od-spec__value">{order.customerName}</div>
-              <div className="od-spec__sub">Party Booked: {order.partyBookingDate || order.createdAt}</div>
+          <div className="crm-stack" style={{ gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <span className="ui-field__label" style={{ margin: 0 }}>
+                Order Details
+              </span>
+              {canEditOrder && (
+                <Button
+                  type="button"
+                  variant={editingDetails ? 'primary' : 'secondary'}
+                  size="sm"
+                  onClick={() => setEditingDetails((v) => !v)}
+                >
+                  {editingDetails ? (
+                    <>
+                      <Check size={14} />
+                      <span>Done Editing Details</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pencil size={13} />
+                      <span>Edit Order Details</span>
+                    </>
+                  )}
+                </Button>
+              )}
             </div>
-            <div>
-              <div className="od-spec__label">Order / Bill No</div>
-              <div className="od-spec__value">
-                Order No. {order.id} · {order.billNo || '—'}
+
+            {editingDetails ? (
+              <div className="od-specs-card" style={{ gap: 12 }}>
+                <div>
+                  <label className="od-spec__label" htmlFor="od-edit-bill">Bill No (Optional)</label>
+                  <input
+                    id="od-edit-bill"
+                    type="text"
+                    className={`ui-input ui-input--sm ${duplicateBillError ? 'ui-input--error' : ''}`}
+                    placeholder="e.g. AP-1089"
+                    maxLength={32}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    value={billNo}
+                    onChange={(e) => setBillNo(e.target.value)}
+                  />
+                  {duplicateBillError && (
+                    <span className="ui-field__error" role="alert">{duplicateBillError}</span>
+                  )}
+                </div>
+                {canEditBookingMeta && (
+                  <>
+                    <div>
+                      <label className="od-spec__label" htmlFor="od-edit-title">Order Title</label>
+                      <input
+                        id="od-edit-title"
+                        type="text"
+                        className="ui-input ui-input--sm"
+                        maxLength={200}
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="od-spec__label" htmlFor="od-edit-placed-by">Order Placed By</label>
+                      <input
+                        id="od-edit-placed-by"
+                        type="text"
+                        className="ui-input ui-input--sm"
+                        maxLength={120}
+                        value={orderPlacedBy}
+                        onChange={(e) => setOrderPlacedBy(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="od-spec__label" htmlFor="od-edit-designer">Designer</label>
+                      <input
+                        id="od-edit-designer"
+                        type="text"
+                        className="ui-input ui-input--sm"
+                        maxLength={120}
+                        value={designer}
+                        onChange={(e) => setDesigner(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="od-spec__label" htmlFor="od-edit-cutting-master">Cutting Master</label>
+                      <input
+                        id="od-edit-cutting-master"
+                        type="text"
+                        className="ui-input ui-input--sm"
+                        maxLength={120}
+                        value={cuttingMaster}
+                        onChange={(e) => setCuttingMaster(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="od-spec__label" htmlFor="od-edit-party-date">Party Booking Date</label>
+                      <input
+                        id="od-edit-party-date"
+                        type="date"
+                        className="ui-input ui-input--sm"
+                        value={partyBookingDate}
+                        onChange={(e) => setPartyBookingDate(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="od-spec__label" htmlFor="od-edit-factory-date">Factory Booking Date</label>
+                      <input
+                        id="od-edit-factory-date"
+                        type="date"
+                        className="ui-input ui-input--sm"
+                        value={factoryBookingDate}
+                        onChange={(e) => setFactoryBookingDate(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="od-spec__label" htmlFor="od-edit-due-date">Delivery Date</label>
+                      <input
+                        id="od-edit-due-date"
+                        type="date"
+                        className="ui-input ui-input--sm"
+                        value={dueDate}
+                        onChange={(e) => setDueDate(e.target.value)}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', paddingTop: 14 }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={markUrgent}
+                          onChange={(e) => setMarkUrgent(e.target.checked)}
+                        />
+                        <span>Mark Urgent</span>
+                      </label>
+                    </div>
+                  </>
+                )}
               </div>
-              <div className="od-spec__sub">Placed by {order.orderPlacedBy || order.customerName}</div>
-            </div>
-            <div>
-              <div className="od-spec__label">Product Type</div>
-              <div className="od-spec__value">{order.productType || 'T-shirt'}</div>
-              <div className="od-spec__sub">Total Qty: {resolvedTotalQty.toLocaleString()}</div>
-            </div>
-            <div>
-              <div className="od-spec__label">Designer</div>
-              <div className="od-spec__value">{order.designer || '—'}</div>
-              <div className="od-spec__sub">Factory Booked: {order.factoryBookingDate || order.createdAt}</div>
-            </div>
-            <div>
-              <div className="od-spec__label">Cutting Master</div>
-              <div className="od-spec__value">{order.cuttingMaster || '—'}</div>
-              <div className="od-spec__sub">Factory Floor</div>
-            </div>
-            <div>
-              <div className="od-spec__label">Delivery Date</div>
-              <div className="od-spec__value">{order.dueDate}</div>
-              <div className="od-spec__sub">{order.priority} Priority</div>
-            </div>
+            ) : (
+              <div className="od-specs-card">
+                <div>
+                  <div className="od-spec__label">Party Name</div>
+                  <div className="od-spec__value">{order.customerName}</div>
+                  <div className="od-spec__sub">Party Booked: {partyBookingDate || order.partyBookingDate || order.createdAt}</div>
+                </div>
+                <div>
+                  <div className="od-spec__label">Order / Bill No</div>
+                  <div className="od-spec__value">
+                    Order No. {order.id} · {billNo.trim() ? billNo.trim().toUpperCase() : '—'}
+                  </div>
+                  <div className="od-spec__sub">Placed by {orderPlacedBy || order.orderPlacedBy || order.customerName}</div>
+                </div>
+                <div>
+                  <div className="od-spec__label">Product Type</div>
+                  <div className="od-spec__value">{order.productType || 'T-shirt'}</div>
+                  <div className="od-spec__sub">Total Qty: {resolvedTotalQty.toLocaleString()}</div>
+                </div>
+                <div>
+                  <div className="od-spec__label">Designer</div>
+                  <div className="od-spec__value">{designer || order.designer || '—'}</div>
+                  <div className="od-spec__sub">Factory Booked: {factoryBookingDate || order.factoryBookingDate || order.createdAt}</div>
+                </div>
+                <div>
+                  <div className="od-spec__label">Cutting Master</div>
+                  <div className="od-spec__value">{cuttingMaster || order.cuttingMaster || '—'}</div>
+                  <div className="od-spec__sub">Factory Floor</div>
+                </div>
+                <div>
+                  <div className="od-spec__label">Delivery Date</div>
+                  <div className="od-spec__value">{dueDate || order.dueDate}</div>
+                  <div className="od-spec__sub">{markUrgent ? 'Urgent' : order.priority} Priority</div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Size Breakdown Table */}

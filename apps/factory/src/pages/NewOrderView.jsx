@@ -282,15 +282,15 @@ export function NewOrderView({
 
     const cleanOrdNo = orderNumber.trim().toUpperCase();
     const cleanBillNo = billNo.trim().toUpperCase();
-    if (!cleanOrdNo || !cleanBillNo) {
-      setError('Order number and Bill no are required.');
+    if (!cleanOrdNo) {
+      setError('Order number is required.');
       return;
     }
     if (!/^[A-Z0-9-]+$/.test(cleanOrdNo) || cleanOrdNo.length > 32) {
       setError('Order number may only contain letters, numbers, and hyphens (max 32 characters).');
       return;
     }
-    if (!/^[A-Z0-9-]+$/.test(cleanBillNo) || cleanBillNo.length > 32) {
+    if (cleanBillNo && (!/^[A-Z0-9-]+$/.test(cleanBillNo) || cleanBillNo.length > 32)) {
       setError('Bill no may only contain letters, numbers, and hyphens (max 32 characters).');
       return;
     }
@@ -300,7 +300,7 @@ export function NewOrderView({
       );
       return;
     }
-    if (orders.some((o) => String(o.billNo || '').toUpperCase() === cleanBillNo)) {
+    if (cleanBillNo && orders.some((o) => String(o.billNo || '').toUpperCase() === cleanBillNo)) {
       setError(
         `Bill no ${cleanBillNo} has already been assigned to another order. Please enter a different bill number.`
       );
@@ -566,10 +566,9 @@ export function NewOrderView({
                 />
                 <Input
                   id="no-bill-no"
-                  label="Bill No"
-                  placeholder="e.g. AP-1089"
+                  label="Bill No (Optional)"
+                  placeholder="e.g. AP-1089 (can be added later)"
                   maxLength={32}
-                  required
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="characters"

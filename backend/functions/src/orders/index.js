@@ -33,6 +33,7 @@ import {
 } from '../lib/dates.js';
 import {
   allocateOrderAndBillNumbers,
+  billNoExists,
   peekNextOrderAndBillNumbers,
 } from '../lib/numbers.js';
 import { buildCustomerOrderProjection } from '../lib/projection.js';
@@ -522,6 +523,7 @@ export const createOrder = createCallable('createOrder', async (request) => {
     const numbers = await allocateOrderAndBillNumbers(tx, db, {
       requestedOrderNumber,
       requestedBillNo,
+      allowEmptyBillNo: data.billNo === '' || data.billNo === null,
       now,
     });
     createdOrderId = numbers.orderId;
@@ -799,6 +801,7 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
       'images',
       'documents',
       'dueDate',
+      'billNo',
       'title',
       'designer',
       'cuttingMaster',
@@ -929,6 +932,28 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
             maxLength: 500,
           })
         : '';
+    }
+
+    if (patch.billNo !== undefined) {
+      const cleanBill =
+        patch.billNo === null ? '' : String(patch.billNo).trim().toUpperCase();
+      if (cleanBill !== '') {
+        if (!/^[A-Z0-9-]+$/.test(cleanBill) || cleanBill.length > 32) {
+          throw new HttpsError(
+            'invalid-argument',
+            'Bill number may only contain uppercase letters, numbers, and hyphens.'
+          );
+        }
+        if (cleanBill !== String(existing.billNo || '').trim().toUpperCase()) {
+          if (await billNoExists(tx, db, cleanBill)) {
+            throw new HttpsError(
+              'already-exists',
+              `Bill number ${cleanBill} already exists. Please choose a unique bill number.`
+            );
+          }
+        }
+      }
+      updates.billNo = cleanBill;
     }
 
     if (patch.title !== undefined) {
