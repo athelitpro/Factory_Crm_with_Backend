@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Check,
   AlertTriangle,
@@ -116,6 +116,7 @@ export function OrderDetailModal({
   const [markUrgent, setMarkUrgent] = useState(order?.priority === 'Urgent');
   const [tableModalOpen, setTableModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('details'); // 'details' | 'sheet'
+  const prevOrderIdRef = useRef(order?.id || null);
 
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [uploadProgressText, setUploadProgressText] = useState('');
@@ -123,34 +124,40 @@ export function OrderDetailModal({
   const [modalError, setModalError] = useState('');
 
   useEffect(() => {
-    if (order) {
-      setStageId(order.stageId);
-      setAssignedStaffId(order.assignedStaffId || '');
-      setInternalNotes(order.internalNotes || '');
-      setCustomerNote(order.customerNote || '');
-      setAttentionFlag(Boolean(order.attentionFlag));
-      setAttentionReason(order.attentionReason || '');
-      setDesignImage(order.designImage || '');
-      setDesignImageName(order.designImageName || '');
-      setOrderImages(Array.isArray(order.images) ? order.images : []);
-      setOrderDocuments(Array.isArray(order.documents) ? order.documents : []);
-      setSizeGrid(order.sizeGrid || { half: {}, full: {} });
-      setEditingQty(false);
-      setEditingDetails(false);
-      setBillNo(order.billNo || '');
-      setTitle(order.title || '');
-      setOrderPlacedBy(order.orderPlacedBy || '');
-      setCustomerPhone(order.customerPhone || '');
-      setDesigner(order.designer || '');
-      setCuttingMaster(order.cuttingMaster || '');
-      setPartyBookingDate(order.partyBookingDate || '');
-      setFactoryBookingDate(order.factoryBookingDate || '');
-      setDueDate(order.dueDate || '');
-      setMarkUrgent(order.priority === 'Urgent');
-      setActiveTab('details');
-      setModalError('');
-      setUploadProgressText('');
+    if (!order) {
+      prevOrderIdRef.current = null;
+      return;
     }
+    const orderChanged = prevOrderIdRef.current !== order.id;
+    prevOrderIdRef.current = order.id;
+    if (!orderChanged) return;
+
+    setStageId(order.stageId);
+    setAssignedStaffId(order.assignedStaffId || '');
+    setInternalNotes(order.internalNotes || '');
+    setCustomerNote(order.customerNote || '');
+    setAttentionFlag(Boolean(order.attentionFlag));
+    setAttentionReason(order.attentionReason || '');
+    setDesignImage(order.designImage || '');
+    setDesignImageName(order.designImageName || '');
+    setOrderImages(Array.isArray(order.images) ? order.images : []);
+    setOrderDocuments(Array.isArray(order.documents) ? order.documents : []);
+    setSizeGrid(order.sizeGrid || { half: {}, full: {} });
+    setEditingQty(false);
+    setEditingDetails(false);
+    setBillNo(order.billNo || '');
+    setTitle(order.title || '');
+    setOrderPlacedBy(order.orderPlacedBy || '');
+    setCustomerPhone(order.customerPhone || '');
+    setDesigner(order.designer || '');
+    setCuttingMaster(order.cuttingMaster || '');
+    setPartyBookingDate(order.partyBookingDate || '');
+    setFactoryBookingDate(order.factoryBookingDate || '');
+    setDueDate(order.dueDate || '');
+    setMarkUrgent(order.priority === 'Urgent');
+    setActiveTab('details');
+    setModalError('');
+    setUploadProgressText('');
   }, [order]);
 
   if (!order) return null;
@@ -658,7 +665,11 @@ export function OrderDetailModal({
           </div>
 
           {activeTab === 'sheet' ? (
-            <OrderSheetPreview order={order} />
+            <OrderSheetPreview
+              order={order}
+              canEdit={canEditOrder}
+              onUpdateOrder={onUpdateOrder}
+            />
           ) : (
             <>
           {/* Next step callout */}

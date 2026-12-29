@@ -1,3 +1,5 @@
+import { safeMediaUrl } from '../services/crmRepository.js';
+
 const TEMPLATE_SIZES = [
   '46', '44', '42', '40', '38', '36', '34', '32', '30', '28', '26', '24', '22', '20', '18',
 ];
@@ -100,17 +102,29 @@ export function mapOrderToSheetData(order) {
     backNote: String(order.orderSpecs?.backNote || ''),
     trackFabric1: String(order.orderSpecs?.trackFabric1 || ''),
     trackFabric2: String(order.orderSpecs?.trackFabric2 || ''),
+    upperPhotoUrl: safeMediaUrl(order.orderSheetPhotos?.upper?.url) || '',
+    lowerPhotoUrl: safeMediaUrl(order.orderSheetPhotos?.lower?.url) || '',
     teams: [],
   };
 
   let sheetGrandTotal = 0;
+  let upperHalfTotal = 0;
+  let upperFullTotal = 0;
+  let lowerWaistTotal = 0;
+  let lowerTshirtTotal = 0;
 
   for (const sz of TEMPLATE_SIZES) {
     const uh = upperHalf[sz] || 0;
     const uf = upperFull[sz] || 0;
     const ut = uh + uf;
-    if (uh > 0) data[`upper.half.${sz}`] = uh;
-    if (uf > 0) data[`upper.full.${sz}`] = uf;
+    if (uh > 0) {
+      data[`upper.half.${sz}`] = uh;
+      upperHalfTotal += uh;
+    }
+    if (uf > 0) {
+      data[`upper.full.${sz}`] = uf;
+      upperFullTotal += uf;
+    }
     if (ut > 0) {
       data[`upper.total.${sz}`] = ut;
       sheetGrandTotal += ut;
@@ -119,13 +133,29 @@ export function mapOrderToSheetData(order) {
     const lw = lowerWaist[sz] || 0;
     const lt = lowerTshirt[sz] || 0;
     const ltot = lw + lt;
-    if (lw > 0) data[`lower.waist.${sz}`] = lw;
-    if (lt > 0) data[`lower.tshirt.${sz}`] = lt;
+    if (lw > 0) {
+      data[`lower.waist.${sz}`] = lw;
+      lowerWaistTotal += lw;
+    }
+    if (lt > 0) {
+      data[`lower.tshirt.${sz}`] = lt;
+      lowerTshirtTotal += lt;
+    }
     if (ltot > 0) {
       data[`lower.total.${sz}`] = ltot;
       sheetGrandTotal += ltot;
     }
   }
+
+  const upperTotal = upperHalfTotal + upperFullTotal;
+  if (upperHalfTotal > 0) data['upper.half.total'] = upperHalfTotal;
+  if (upperFullTotal > 0) data['upper.full.total'] = upperFullTotal;
+  if (upperTotal > 0) data['upper.total.total'] = upperTotal;
+
+  const lowerTotal = lowerWaistTotal + lowerTshirtTotal;
+  if (lowerWaistTotal > 0) data['lower.waist.total'] = lowerWaistTotal;
+  if (lowerTshirtTotal > 0) data['lower.tshirt.total'] = lowerTshirtTotal;
+  if (lowerTotal > 0) data['lower.total.total'] = lowerTotal;
 
   const orderTotalQty = Number(order.totalQty) || 0;
   const resolvedGrandTotal = orderTotalQty > 0 ? orderTotalQty : sheetGrandTotal;

@@ -1,8 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Printer, AlertTriangle, Loader2, Pencil, RotateCcw } from 'lucide-react';
+import { Printer, AlertTriangle, Loader2, Pencil, RotateCcw, Upload, Trash2 } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { mapOrderToSheetData } from '../../utils/orderSheetMapper';
+import { extractFirebaseErrorMessage } from '../../../../../shared/firebase';
+import { safeMediaUrl, validateMediaFile } from '../../services/crmRepository';
+import {
+  deleteStorageObjectBestEffort,
+  uploadOrderImage,
+} from '../../services/firebaseRepository';
 
 // A4 at 96dpi: 210mm ≈ 794px, 296.8mm ≈ 1122px
 const A4_WIDTH_PX = 794;
@@ -31,27 +37,69 @@ const MANUAL_SPEC_FIELDS = [
   { key: 'trackFabric2', label: 'Track / Shorts Fabric 2' },
 ];
 
-export function OrderSheetPreview({ order }) {
+function preloadImageUrl(url) {
+  if (!url) return Promise.resolve();
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    const timer = window.setTimeout(resolve, 4000);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    img.src = url;
+  });
+}
+
+export function OrderSheetPreview({ order, canEdit = false, onUpdateOrder }) {
   const iframeRef = useRef(null);
   const containerRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const activeUploadSlotRef = useRef('upper');
   const [iframeLoaded, setIframeLoaded] = useState(false);
   const [sheetReady, setSheetReady] = useState(false);
   const [scale, setScale] = useState(0.8);
   const [showManualForm, setShowManualForm] = useState(false);
   const [manualFields, setManualFields] = useState({});
+  const [sheetPhotos, setSheetPhotos] = useState(() => ({
+    upper: order?.orderSheetPhotos?.upper || null,
+    lower: order?.orderSheetPhotos?.lower || null,
+  }));
+  const [uploadingSlot, setUploadingSlot] = useState(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [photoError, setPhotoError] = useState('');
 
   // Reset manual overrides when switching orders
   useEffect(() => {
     setManualFields({});
+    setPhotoError('');
   }, [order?.id]);
+
+  // Keep synced with saved orderSheetPhotos from Firestore
+  useEffect(() => {
+    setSheetPhotos({
+      upper: order?.orderSheetPhotos?.upper || null,
+      lower: order?.orderSheetPhotos?.lower || null,
+    });
+  }, [order?.orderSheetPhotos]);
 
   const { data: baseData, warnings: baseWarnings } = useMemo(
     () => mapOrderToSheetData(order),
     [order]
   );
 
+  const canUploadPhotos = Boolean(canEdit && typeof onUpdateOrder === 'function' && order?.id);
+
   const { mergedData, warnings } = useMemo(() => {
-    const nextData = { ...baseData };
+    const nextData = {
+      ...baseData,
+      upperPhotoUrl: safeMediaUrl(sheetPhotos?.upper?.url) || baseData.upperPhotoUrl || '',
+      lowerPhotoUrl: safeMediaUrl(sheetPhotos?.lower?.url) || baseData.lowerPhotoUrl || '',
+      photoReadonly: !canUploadPhotos,
+    };
 
     for (const [k, v] of Object.entries(manualFields)) {
       if (typeof v === 'string' && v.trim() !== '') {
@@ -60,7 +108,81 @@ export function OrderSheetPreview({ order }) {
     }
 
     return { mergedData: nextData, warnings: baseWarnings };
-  }, [baseData, baseWarnings, manualFields]);
+  }, [baseData, baseWarnings, manualFields, sheetPhotos, canUploadPhotos]);
+
+  const triggerPhotoPicker = (slot) => {
+    if (!canUploadPhotos || uploadingSlot) return;
+    activeUploadSlotRef.current = slot === 'lower' ? 'lower' : 'upper';
+    setPhotoError('');
+    fileInputRef.current?.click();
+  };
+
+  useEffect(() => {
+    if (!canUploadPhotos) return undefined;
+    const handleMessage = (event) => {
+      if (event.origin !== window.location.origin) return;
+      if (event.data?.type !== 'order-sheet-photo-click') return;
+      const slot = event.data.slot === 'lower' ? 'lower' : 'upper';
+      triggerPhotoPicker(slot);
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [canUploadPhotos, uploadingSlot]);
+
+  const handlePhotoFileSelected = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !canUploadPhotos) return;
+
+    const slot = activeUploadSlotRef.current === 'lower' ? 'lower' : 'upper';
+    const validationErr = validateMediaFile(file, 'image');
+    if (validationErr) {
+      setPhotoError(validationErr);
+      return;
+    }
+
+    setPhotoError('');
+    setUploadingSlot(slot);
+    setUploadProgress(0);
+    let uploadedMeta = null;
+    try {
+      uploadedMeta = await uploadOrderImage(order.id, file, (pct) => {
+        setUploadProgress(pct);
+      });
+      const nextPhotos = {
+        upper: slot === 'upper' ? uploadedMeta : sheetPhotos?.upper || null,
+        lower: slot === 'lower' ? uploadedMeta : sheetPhotos?.lower || null,
+      };
+      await onUpdateOrder(order.id, { orderSheetPhotos: nextPhotos });
+      setSheetPhotos(nextPhotos);
+    } catch (err) {
+      if (uploadedMeta?.storagePath) {
+        deleteStorageObjectBestEffort(uploadedMeta.storagePath);
+      }
+      setPhotoError(extractFirebaseErrorMessage(err, 'Unable to upload order sheet photo.'));
+    } finally {
+      setUploadingSlot(null);
+      setUploadProgress(0);
+    }
+  };
+
+  const handleRemoveSlotPhoto = async (slot) => {
+    if (!canUploadPhotos || uploadingSlot) return;
+    setPhotoError('');
+    setUploadingSlot(slot);
+    try {
+      const nextPhotos = {
+        upper: slot === 'upper' ? null : sheetPhotos?.upper || null,
+        lower: slot === 'lower' ? null : sheetPhotos?.lower || null,
+      };
+      await onUpdateOrder(order.id, { orderSheetPhotos: nextPhotos });
+      setSheetPhotos(nextPhotos);
+    } catch (err) {
+      setPhotoError(extractFirebaseErrorMessage(err, 'Unable to remove photo.'));
+    } finally {
+      setUploadingSlot(null);
+    }
+  };
 
   useEffect(() => {
     const el = containerRef.current;
@@ -87,12 +209,16 @@ export function OrderSheetPreview({ order }) {
 
     const applyData = async () => {
       try {
-        if (doc.fonts?.ready) {
-          await doc.fonts.ready;
-        }
+        await Promise.all([
+          doc.fonts?.ready ? doc.fonts.ready : Promise.resolve(),
+          preloadImageUrl(mergedData.upperPhotoUrl),
+          preloadImageUrl(mergedData.lowerPhotoUrl),
+        ]);
         if (cancelled) return;
         win.fillOrder(mergedData);
-        setSheetReady(true);
+        window.requestAnimationFrame(() => {
+          if (!cancelled) setSheetReady(true);
+        });
       } catch {
         if (!cancelled) setSheetReady(true);
       }
@@ -135,6 +261,73 @@ export function OrderSheetPreview({ order }) {
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {canUploadPhotos && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="sr-only"
+                onChange={handlePhotoFileSelected}
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={Boolean(uploadingSlot)}
+                onClick={() => triggerPhotoPicker('upper')}
+              >
+                <Upload size={14} />
+                <span>
+                  {uploadingSlot === 'upper'
+                    ? `Uploading (${uploadProgress}%)...`
+                    : sheetPhotos?.upper
+                    ? 'Change Upper Photo'
+                    : 'Upload Upper Photo'}
+                </span>
+              </Button>
+              {sheetPhotos?.upper && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={Boolean(uploadingSlot)}
+                  onClick={() => handleRemoveSlotPhoto('upper')}
+                  aria-label="Remove upper design photo"
+                >
+                  <Trash2 size={14} />
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={Boolean(uploadingSlot)}
+                onClick={() => triggerPhotoPicker('lower')}
+              >
+                <Upload size={14} />
+                <span>
+                  {uploadingSlot === 'lower'
+                    ? `Uploading (${uploadProgress}%)...`
+                    : sheetPhotos?.lower
+                    ? 'Change Lower Photo'
+                    : 'Upload Lower Photo'}
+                </span>
+              </Button>
+              {sheetPhotos?.lower && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={Boolean(uploadingSlot)}
+                  onClick={() => handleRemoveSlotPhoto('lower')}
+                  aria-label="Remove lower design photo"
+                >
+                  <Trash2 size={14} />
+                </Button>
+              )}
+            </>
+          )}
           <Button
             type="button"
             variant={showManualForm ? 'secondary' : 'ghost'}
@@ -148,7 +341,7 @@ export function OrderSheetPreview({ order }) {
             type="button"
             variant="primary"
             size="sm"
-            disabled={!sheetReady}
+            disabled={!sheetReady || Boolean(uploadingSlot)}
             onClick={handlePrint}
           >
             {sheetReady ? <Printer size={15} /> : <Loader2 size={15} className="animate-spin" />}
@@ -156,6 +349,12 @@ export function OrderSheetPreview({ order }) {
           </Button>
         </div>
       </div>
+
+      {photoError && (
+        <div className="ui-alert ui-alert--error" role="alert">
+          {photoError}
+        </div>
+      )}
 
       {showManualForm && (
         <div

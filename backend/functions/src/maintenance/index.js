@@ -27,6 +27,12 @@ export function collectReferencedStoragePaths(orderDocs = []) {
         referenced.add(doc.storagePath);
       }
     }
+    for (const slot of ['upper', 'lower']) {
+      const sheetPath = order.orderSheetPhotos?.[slot]?.storagePath;
+      if (typeof sheetPath === 'string' && sheetPath.startsWith('orders/')) {
+        referenced.add(sheetPath);
+      }
+    }
   }
   return referenced;
 }

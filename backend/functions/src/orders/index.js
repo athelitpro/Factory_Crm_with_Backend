@@ -802,6 +802,7 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
       'designImageName',
       'images',
       'documents',
+      'orderSheetPhotos',
       'dueDate',
       'billNo',
       'title',
@@ -826,6 +827,7 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
   const mediaValidated = await validateOrderAttachments(orderId, {
     images: patch.images,
     documents: patch.documents,
+    orderSheetPhotos: patch.orderSheetPhotos,
   });
 
   const db = getFirestore();
@@ -1044,6 +1046,9 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
     }
     if (mediaValidated.documents !== undefined) {
       updates.documents = mediaValidated.documents;
+    }
+    if (mediaValidated.orderSheetPhotos !== undefined) {
+      updates.orderSheetPhotos = mediaValidated.orderSheetPhotos;
     }
 
     if (patch.designImage !== undefined) {
@@ -1313,7 +1318,8 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
     const removedPaths = collectRemovedStoragePaths(
       previousOrderSnapshot,
       mediaValidated.images,
-      mediaValidated.documents
+      mediaValidated.documents,
+      mediaValidated.orderSheetPhotos
     );
     await deleteStoragePathsBestEffort(removedPaths);
   }
@@ -1601,6 +1607,8 @@ export const deleteOrder = createCallable(
     const knownPaths = [
       ...(deletedOrderSnapshot.images || []).map((i) => i?.storagePath),
       ...(deletedOrderSnapshot.documents || []).map((d) => d?.storagePath),
+      deletedOrderSnapshot.orderSheetPhotos?.upper?.storagePath,
+      deletedOrderSnapshot.orderSheetPhotos?.lower?.storagePath,
     ].filter(Boolean);
     await deleteStoragePathsBestEffort(knownPaths);
     try {
@@ -1794,6 +1802,7 @@ export const markOrderDispatched = createCallable(
       designImageName: resolvedDesignImageName,
       images: resolvedImages,
       documents: resolvedDocuments,
+      orderSheetPhotos: order.orderSheetPhotos || null,
       customerNote: order.customerNote || '',
       internalNotes: order.internalNotes || '',
       dispatchedByStaffId: actor.staffId,

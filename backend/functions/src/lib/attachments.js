@@ -179,10 +179,43 @@ async function verifyStorageObject(bucket, storagePath, { allowedMimeTypes, maxB
   return { size, contentType };
 }
 
-export async function validateOrderAttachments(orderId, { images, documents } = {}) {
+async function validateSingleImageEntry(bucket, rawItem, orderId, fieldLabel) {
+  const item = assertPlainObject(rawItem, fieldLabel);
+  rejectUnknownKeys(
+    item,
+    ['imageId', 'label', 'mimeType', 'storagePath', 'url', 'uploadedAt'],
+    fieldLabel
+  );
+  const imageId = requireNonEmptyString(item.imageId, `${fieldLabel}.imageId`, { maxLength: 120 });
+  const label = optionalString(item.label, `${fieldLabel}.label`, { defaultValue: imageId, maxLength: 240 });
+  const storagePath = assertOrderStoragePath(item.storagePath, orderId, 'images');
+  const rawUrl = requireNonEmptyString(item.url, `${fieldLabel}.url`, { maxLength: 2048 });
+  const url = validateSafeStorageUrl(rawUrl, storagePath, `${fieldLabel}.url`);
+
+  const realMeta = await verifyStorageObject(bucket, storagePath, {
+    allowedMimeTypes: MEDIA_LIMITS.IMAGE_MIME_TYPES,
+    maxBytes: MEDIA_LIMITS.IMAGE_MAX_BYTES,
+    label: 'Image',
+  });
+
+  return {
+    imageId,
+    label,
+    mimeType: realMeta.contentType,
+    storagePath,
+    url,
+    uploadedAt: optionalString(item.uploadedAt, `${fieldLabel}.uploadedAt`, {
+      defaultValue: new Date().toISOString(),
+      maxLength: 64,
+    }),
+  };
+}
+
+export async function validateOrderAttachments(orderId, { images, documents, orderSheetPhotos } = {}) {
   const bucket = getStorageBucket();
   const validatedImages = [];
   const validatedDocuments = [];
+  let validatedSheetPhotos;
 
   if (images !== undefined) {
     if (!Array.isArray(images)) {
@@ -192,36 +225,23 @@ export async function validateOrderAttachments(orderId, { images, documents } = 
       throw new HttpsError('invalid-argument', 'At most 20 images are allowed per order.');
     }
     for (let i = 0; i < images.length; i += 1) {
-      const item = assertPlainObject(images[i], `images[${i}]`);
-      rejectUnknownKeys(
-        item,
-        ['imageId', 'label', 'mimeType', 'storagePath', 'url', 'uploadedAt'],
-        `images[${i}]`
-      );
-      const imageId = requireNonEmptyString(item.imageId, `images[${i}].imageId`, { maxLength: 120 });
-      const label = optionalString(item.label, `images[${i}].label`, { defaultValue: imageId, maxLength: 240 });
-      const storagePath = assertOrderStoragePath(item.storagePath, orderId, 'images');
-      const rawUrl = requireNonEmptyString(item.url, `images[${i}].url`, { maxLength: 2048 });
-      const url = validateSafeStorageUrl(rawUrl, storagePath, `images[${i}].url`);
-
-      const realMeta = await verifyStorageObject(bucket, storagePath, {
-        allowedMimeTypes: MEDIA_LIMITS.IMAGE_MIME_TYPES,
-        maxBytes: MEDIA_LIMITS.IMAGE_MAX_BYTES,
-        label: 'Image',
-      });
-
-      validatedImages.push({
-        imageId,
-        label,
-        mimeType: realMeta.contentType,
-        storagePath,
-        url,
-        uploadedAt: optionalString(item.uploadedAt, `images[${i}].uploadedAt`, {
-          defaultValue: new Date().toISOString(),
-          maxLength: 64,
-        }),
-      });
+      validatedImages.push(await validateSingleImageEntry(bucket, images[i], orderId, `images[${i}]`));
     }
+  }
+
+  if (orderSheetPhotos !== undefined) {
+    const rawSheet = assertPlainObject(orderSheetPhotos, 'orderSheetPhotos');
+    rejectUnknownKeys(rawSheet, ['upper', 'lower'], 'orderSheetPhotos');
+    validatedSheetPhotos = {
+      upper:
+        rawSheet.upper === null || rawSheet.upper === undefined
+          ? null
+          : await validateSingleImageEntry(bucket, rawSheet.upper, orderId, 'orderSheetPhotos.upper'),
+      lower:
+        rawSheet.lower === null || rawSheet.lower === undefined
+          ? null
+          : await validateSingleImageEntry(bucket, rawSheet.lower, orderId, 'orderSheetPhotos.lower'),
+    };
   }
 
   if (documents !== undefined) {
@@ -268,16 +288,39 @@ export async function validateOrderAttachments(orderId, { images, documents } = 
   return {
     images: images !== undefined ? validatedImages : undefined,
     documents: documents !== undefined ? validatedDocuments : undefined,
+    orderSheetPhotos: orderSheetPhotos !== undefined ? validatedSheetPhotos : undefined,
   };
 }
 
-export function collectRemovedStoragePaths(previousOrder, nextImages, nextDocuments) {
+export function collectRemovedStoragePaths(previousOrder, nextImages, nextDocuments, nextOrderSheetPhotos) {
   const removed = [];
+  const nextImageSet = new Set(
+    (Array.isArray(nextImages) ? nextImages : previousOrder.images || [])
+      .map((img) => img?.storagePath)
+      .filter(Boolean)
+  );
+  const nextSheetPaths = new Set(
+    ['upper', 'lower']
+      .map((slot) =>
+        nextOrderSheetPhotos !== undefined
+          ? nextOrderSheetPhotos?.[slot]?.storagePath
+          : previousOrder.orderSheetPhotos?.[slot]?.storagePath
+      )
+      .filter(Boolean)
+  );
+
   if (Array.isArray(nextImages)) {
-    const keep = new Set(nextImages.map((img) => img.storagePath).filter(Boolean));
     for (const oldImg of previousOrder.images || []) {
-      if (oldImg?.storagePath && !keep.has(oldImg.storagePath)) {
+      if (oldImg?.storagePath && !nextImageSet.has(oldImg.storagePath) && !nextSheetPaths.has(oldImg.storagePath)) {
         removed.push(oldImg.storagePath);
+      }
+    }
+  }
+  if (nextOrderSheetPhotos !== undefined && previousOrder.orderSheetPhotos) {
+    for (const slot of ['upper', 'lower']) {
+      const oldPath = previousOrder.orderSheetPhotos?.[slot]?.storagePath;
+      if (oldPath && !nextSheetPaths.has(oldPath) && !nextImageSet.has(oldPath)) {
+        removed.push(oldPath);
       }
     }
   }
