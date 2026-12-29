@@ -464,7 +464,7 @@ export function OrderSheetPreview({ order, canEdit = false, onUpdateOrder }) {
           <iframe
             ref={iframeRef}
             title={`Order Sheet ${order?.id || ''}`}
-            src="/order-sheet-template.html"
+            src="/order-sheet-template.html?v=20261229-3"
             onLoad={() => setIframeLoaded(true)}
             style={{
               width: A4_WIDTH_PX,
