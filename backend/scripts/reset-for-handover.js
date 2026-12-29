@@ -10,6 +10,8 @@
  * Usage:
  *   node scripts/reset-for-handover.js --project athelit-pro
  *   node scripts/reset-for-handover.js --project athelit-pro --apply
+ *   node scripts/reset-for-handover.js --project athelit-pro --orders-only
+ *   node scripts/reset-for-handover.js --project athelit-pro --orders-only --apply
  */
 
 import { pathToFileURL } from 'node:url';
@@ -23,11 +25,10 @@ const DEFAULT_KEEP_EMAILS = [
   'athelitproadmin@gmail.com',
 ];
 
-const COLLECTIONS_TO_WIPE = [
+const ORDER_COLLECTIONS_TO_WIPE = [
   'orders',
   'archivedOrders',
   'customerOrders',
-  'customers',
   'customerMessages',
   'dailyBookingUsage',
   'auditLogs',
@@ -35,6 +36,12 @@ const COLLECTIONS_TO_WIPE = [
   'rateLimits',
   'idempotencyKeys',
   'mail',
+];
+
+const COLLECTIONS_TO_WIPE = [
+  ...ORDER_COLLECTIONS_TO_WIPE.slice(0, 3),
+  'customers',
+  ...ORDER_COLLECTIONS_TO_WIPE.slice(3),
 ];
 
 function parseArg(argv, flag) {
@@ -70,6 +77,8 @@ async function deleteCollectionInBatches(db, collectionName) {
 
 async function main() {
   const apply = process.argv.includes('--apply');
+  const ordersOnly = process.argv.includes('--orders-only');
+  const collectionsToWipe = ordersOnly ? ORDER_COLLECTIONS_TO_WIPE : COLLECTIONS_TO_WIPE;
   const projectId =
     parseArg(process.argv, '--project') ||
     process.env.GCLOUD_PROJECT ||
@@ -79,7 +88,7 @@ async function main() {
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
 
-  if (keepEmails.length === 0) {
+  if (!ordersOnly && keepEmails.length === 0) {
     throw new Error('At least one admin email must be kept.');
   }
 
@@ -98,53 +107,60 @@ async function main() {
     (projectId ? `${projectId}.firebasestorage.app` : undefined);
   const bucket = bucketName ? getStorage().bucket(bucketName) : getStorage().bucket();
 
-  // 1. Inspect Auth users and verify all kept admins exist
-  const allAuthUsers = await listAllAuthUsers(auth);
-  const authByEmail = new Map(
-    allAuthUsers
-      .filter((u) => u.email)
-      .map((u) => [u.email.trim().toLowerCase(), u])
-  );
+  let authByEmail = new Map();
+  let authUsersToDelete = [];
+  let staffToKeep = [];
+  let staffToDelete = [];
 
-  for (const email of keepEmails) {
-    if (!authByEmail.has(email)) {
-      const existingStaffEmails = allAuthUsers
-        .filter((u) => u.email && !u.customClaims?.customerId)
-        .map((u) => `${u.email} (role=${u.customClaims?.role || 'none'})`);
-      throw new Error(
-        `Aborting: kept admin "${email}" was not found in Firebase Auth.\n` +
-          `Existing non-customer Auth accounts: ${existingStaffEmails.join(', ') || '(none)'}`
-      );
-    }
-  }
-
-  const keepEmailSet = new Set(keepEmails);
-  const keepUids = new Set(keepEmails.map((e) => authByEmail.get(e).uid));
-  const authUsersToDelete = allAuthUsers.filter((u) => !keepUids.has(u.uid));
-
-  // 2. Inspect staff docs
-  const staffSnap = await db.collection('staff').get();
-  const staffDocs = staffSnap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }));
-  const staffToKeep = staffDocs.filter(
-    (s) =>
-      keepUids.has(s.uid) ||
-      (s.email && keepEmailSet.has(String(s.email).trim().toLowerCase()))
-  );
-  const staffToDelete = staffDocs.filter((s) => !staffToKeep.includes(s));
-
-  for (const email of keepEmails) {
-    const u = authByEmail.get(email);
-    const matched = staffToKeep.find(
-      (s) => s.uid === u.uid || String(s.email || '').trim().toLowerCase() === email
+  if (!ordersOnly) {
+    // 1. Inspect Auth users and verify all kept admins exist
+    const allAuthUsers = await listAllAuthUsers(auth);
+    authByEmail = new Map(
+      allAuthUsers
+        .filter((u) => u.email)
+        .map((u) => [u.email.trim().toLowerCase(), u])
     );
-    if (!matched) {
-      throw new Error(`Aborting: no Firestore staff document found for kept admin "${email}".`);
+
+    for (const email of keepEmails) {
+      if (!authByEmail.has(email)) {
+        const existingStaffEmails = allAuthUsers
+          .filter((u) => u.email && !u.customClaims?.customerId)
+          .map((u) => `${u.email} (role=${u.customClaims?.role || 'none'})`);
+        throw new Error(
+          `Aborting: kept admin "${email}" was not found in Firebase Auth.\n` +
+            `Existing non-customer Auth accounts: ${existingStaffEmails.join(', ') || '(none)'}`
+        );
+      }
+    }
+
+    const keepEmailSet = new Set(keepEmails);
+    const keepUids = new Set(keepEmails.map((e) => authByEmail.get(e).uid));
+    authUsersToDelete = allAuthUsers.filter((u) => !keepUids.has(u.uid));
+
+    // 2. Inspect staff docs
+    const staffSnap = await db.collection('staff').get();
+    const staffDocs = staffSnap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }));
+    staffToKeep = staffDocs.filter(
+      (s) =>
+        keepUids.has(s.uid) ||
+        (s.email && keepEmailSet.has(String(s.email).trim().toLowerCase()))
+    );
+    staffToDelete = staffDocs.filter((s) => !staffToKeep.includes(s));
+
+    for (const email of keepEmails) {
+      const u = authByEmail.get(email);
+      const matched = staffToKeep.find(
+        (s) => s.uid === u.uid || String(s.email || '').trim().toLowerCase() === email
+      );
+      if (!matched) {
+        throw new Error(`Aborting: no Firestore staff document found for kept admin "${email}".`);
+      }
     }
   }
 
   // 3. Count docs in collections to wipe
   const collectionCounts = {};
-  for (const col of COLLECTIONS_TO_WIPE) {
+  for (const col of collectionsToWipe) {
     const agg = await db.collection(col).count().get();
     collectionCounts[col] = agg.data().count;
   }
@@ -165,10 +181,13 @@ async function main() {
   } while (pageToken);
 
   console.log(`Mode: ${apply ? 'APPLY (DELETING TEST DATA)' : 'DRY-RUN (no changes made)'}`);
+  console.log(`Scope: ${ordersOnly ? 'ORDERS ONLY (keeping all staff, admin, and customer accounts)' : 'FULL HANDOVER RESET'}`);
   console.log(`Project: ${projectId || '(default)'}`);
-  console.log(`Keeping ${keepEmails.length} admin account(s): ${keepEmails.join(', ')}`);
-  console.log(`Auth users to delete: ${authUsersToDelete.length}`);
-  console.log(`Staff docs to delete: ${staffToDelete.length}`);
+  if (!ordersOnly) {
+    console.log(`Keeping ${keepEmails.length} admin account(s): ${keepEmails.join(', ')}`);
+    console.log(`Auth users to delete: ${authUsersToDelete.length}`);
+    console.log(`Staff docs to delete: ${staffToDelete.length}`);
+  }
   console.log(`Cutting tables to reset to Available: ${tablesSnap.size}`);
   console.log(`Storage files under orders/ to delete: ${storageFiles.length}`);
   console.log('Firestore collections to wipe:');
@@ -183,40 +202,42 @@ async function main() {
 
   const now = new Date().toISOString();
 
-  // Ensure both kept admins have valid admin claims & active staff docs
-  for (const email of keepEmails) {
-    const u = authByEmail.get(email);
-    const staffDoc = staffToKeep.find(
-      (s) => s.uid === u.uid || String(s.email || '').trim().toLowerCase() === email
-    );
-    await auth.setCustomUserClaims(u.uid, {
-      role: 'admin',
-      staffId: staffDoc.id,
-    });
-    await staffDoc.ref.update({
-      uid: u.uid,
-      authRole: 'admin',
-      disabled: false,
-      status: 'Active',
-      updatedAt: now,
-    });
-  }
-
-  // Delete non-kept staff docs & Auth users
-  for (let i = 0; i < staffToDelete.length; i += 400) {
-    const batch = db.batch();
-    for (const s of staffToDelete.slice(i, i + 400)) {
-      batch.delete(s.ref);
+  if (!ordersOnly) {
+    // Ensure both kept admins have valid admin claims & active staff docs
+    for (const email of keepEmails) {
+      const u = authByEmail.get(email);
+      const staffDoc = staffToKeep.find(
+        (s) => s.uid === u.uid || String(s.email || '').trim().toLowerCase() === email
+      );
+      await auth.setCustomUserClaims(u.uid, {
+        role: 'admin',
+        staffId: staffDoc.id,
+      });
+      await staffDoc.ref.update({
+        uid: u.uid,
+        authRole: 'admin',
+        disabled: false,
+        status: 'Active',
+        updatedAt: now,
+      });
     }
-    await batch.commit();
-  }
-  for (let i = 0; i < authUsersToDelete.length; i += 100) {
-    const uids = authUsersToDelete.slice(i, i + 100).map((u) => u.uid);
-    await auth.deleteUsers(uids);
+
+    // Delete non-kept staff docs & Auth users
+    for (let i = 0; i < staffToDelete.length; i += 400) {
+      const batch = db.batch();
+      for (const s of staffToDelete.slice(i, i + 400)) {
+        batch.delete(s.ref);
+      }
+      await batch.commit();
+    }
+    for (let i = 0; i < authUsersToDelete.length; i += 100) {
+      const uids = authUsersToDelete.slice(i, i + 100).map((u) => u.uid);
+      await auth.deleteUsers(uids);
+    }
   }
 
   // Wipe test collections
-  for (const col of COLLECTIONS_TO_WIPE) {
+  for (const col of collectionsToWipe) {
     if (collectionCounts[col] > 0) {
       await deleteCollectionInBatches(db, col);
     }
