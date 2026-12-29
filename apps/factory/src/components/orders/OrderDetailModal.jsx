@@ -27,6 +27,7 @@ import {
   CUTTING_TABLE_STATUSES,
   STAGE_STATUS_LABELS,
   computeSizeTotals,
+  normalizeIndianPhoneDigits,
 } from '../../../../../shared/constants';
 import { extractFirebaseErrorMessage } from '../../../../../shared/firebase';
 import {
@@ -106,6 +107,7 @@ export function OrderDetailModal({
   const [billNo, setBillNo] = useState(order?.billNo || '');
   const [title, setTitle] = useState(order?.title || '');
   const [orderPlacedBy, setOrderPlacedBy] = useState(order?.orderPlacedBy || '');
+  const [customerPhone, setCustomerPhone] = useState(order?.customerPhone || '');
   const [designer, setDesigner] = useState(order?.designer || '');
   const [cuttingMaster, setCuttingMaster] = useState(order?.cuttingMaster || '');
   const [partyBookingDate, setPartyBookingDate] = useState(order?.partyBookingDate || '');
@@ -138,6 +140,7 @@ export function OrderDetailModal({
       setBillNo(order.billNo || '');
       setTitle(order.title || '');
       setOrderPlacedBy(order.orderPlacedBy || '');
+      setCustomerPhone(order.customerPhone || '');
       setDesigner(order.designer || '');
       setCuttingMaster(order.cuttingMaster || '');
       setPartyBookingDate(order.partyBookingDate || '');
@@ -363,6 +366,14 @@ export function OrderDetailModal({
       setModalError('Delivery date is required.');
       return;
     }
+    if (
+      canEditBookingMeta &&
+      customerPhone.trim() &&
+      normalizeIndianPhoneDigits(customerPhone).length !== 10
+    ) {
+      setModalError('Enter a valid 10-digit party mobile number.');
+      return;
+    }
 
     setModalError('');
     setSaving(true);
@@ -389,6 +400,9 @@ export function OrderDetailModal({
         }
         if (orderPlacedBy.trim() !== String(order.orderPlacedBy || '').trim()) {
           patch.orderPlacedBy = orderPlacedBy.trim();
+        }
+        if (customerPhone.trim() !== String(order.customerPhone || '').trim()) {
+          patch.customerPhone = customerPhone.trim();
         }
         if (designer.trim() !== String(order.designer || '').trim()) {
           patch.designer = designer.trim();
@@ -944,6 +958,18 @@ export function OrderDetailModal({
                       />
                     </div>
                     <div>
+                      <label className="od-spec__label" htmlFor="od-edit-customer-phone">Party Mobile</label>
+                      <input
+                        id="od-edit-customer-phone"
+                        type="tel"
+                        className="ui-input ui-input--sm"
+                        placeholder="10-digit mobile number"
+                        maxLength={32}
+                        value={customerPhone}
+                        onChange={(e) => setCustomerPhone(e.target.value)}
+                      />
+                    </div>
+                    <div>
                       <label className="od-spec__label" htmlFor="od-edit-designer">Designer</label>
                       <input
                         id="od-edit-designer"
@@ -1013,7 +1039,9 @@ export function OrderDetailModal({
                 <div>
                   <div className="od-spec__label">Party Name</div>
                   <div className="od-spec__value">{order.customerName}</div>
-                  <div className="od-spec__sub">Party Booked: {partyBookingDate || order.partyBookingDate || order.createdAt}</div>
+                  <div className="od-spec__sub">
+                    Mobile: {customerPhone || order.customerPhone || '—'} · Party Booked: {partyBookingDate || order.partyBookingDate || order.createdAt}
+                  </div>
                 </div>
                 <div>
                   <div className="od-spec__label">Order / Bill No</div>

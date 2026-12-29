@@ -290,6 +290,7 @@ export const createOrder = createCallable('createOrder', async (request) => {
       'designer',
       'cuttingMaster',
       'orderPlacedBy',
+      'customerPhone',
       'partyBookingDate',
       'factoryBookingDate',
       'dueDate',
@@ -770,6 +771,7 @@ const STAFF_FORBIDDEN_PATCH_KEYS = [
   'designer',
   'cuttingMaster',
   'orderPlacedBy',
+  'customerPhone',
   'partyBookingDate',
   'factoryBookingDate',
   'markUrgent',
@@ -806,6 +808,7 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
       'designer',
       'cuttingMaster',
       'orderPlacedBy',
+      'customerPhone',
       'partyBookingDate',
       'factoryBookingDate',
       'markUrgent',
@@ -976,6 +979,16 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
         defaultValue: '',
         maxLength: 120,
       });
+    }
+    if (patch.customerPhone !== undefined) {
+      const cleanPhone =
+        patch.customerPhone === null ? '' : String(patch.customerPhone).trim();
+      if (cleanPhone === '') {
+        updates.customerPhone = '';
+      } else {
+        const { raw } = requirePhone10(cleanPhone, 'patch.customerPhone');
+        updates.customerPhone = raw;
+      }
     }
     if (patch.partyBookingDate !== undefined) {
       updates.partyBookingDate = requireIsoDate(patch.partyBookingDate, 'patch.partyBookingDate');
