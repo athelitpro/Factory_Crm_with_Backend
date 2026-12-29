@@ -263,6 +263,19 @@ export function NewOrderView({
     e.target.value = '';
   };
 
+  const normalizedOrderInput = orderNumber.trim().toUpperCase();
+  const normalizedBillInput = billNo.trim().toUpperCase();
+  const duplicateOrderError =
+    normalizedOrderInput &&
+    orders.some((o) => String(o.id || '').toUpperCase() === normalizedOrderInput)
+      ? `Order number ${normalizedOrderInput} already exists.`
+      : '';
+  const duplicateBillError =
+    normalizedBillInput &&
+    orders.some((o) => String(o.billNo || '').toUpperCase() === normalizedBillInput)
+      ? `Bill no ${normalizedBillInput} already exists.`
+      : '';
+
   const handleSubmit = async (e) => {
     e?.preventDefault();
     if (submitting) return;
@@ -504,7 +517,7 @@ export function NewOrderView({
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="no-layout">
+      <form onSubmit={handleSubmit} className="no-layout" autoComplete="off">
         <div className="no-main">
           {/* Card 1: Order & Party Booking */}
           <Card
@@ -543,6 +556,11 @@ export function NewOrderView({
                   placeholder="e.g. ORD-2409"
                   maxLength={32}
                   required
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                  error={duplicateOrderError}
                   value={orderNumber}
                   onChange={(e) => setOrderNumber(e.target.value)}
                 />
@@ -552,6 +570,11 @@ export function NewOrderView({
                   placeholder="e.g. AP-1089"
                   maxLength={32}
                   required
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                  error={duplicateBillError}
                   value={billNo}
                   onChange={(e) => setBillNo(e.target.value)}
                 />
