@@ -80,47 +80,17 @@ export function NewOrderView({
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const numbersDirtyRef = useRef(false);
   const submitIdempotencyKeyRef = useRef(null);
-
-  const loadPreviewNumbers = async (force = false) => {
-    try {
-      const res = await factoryApi.previewNextNumbers();
-      if (force || !numbersDirtyRef.current) {
-        if (res?.nextOrderNumber) setOrderNumber(res.nextOrderNumber);
-        if (res?.nextBillNumber) setBillNo(res.nextBillNumber);
-      }
-    } catch {
-      // Numbers will be allocated server-side even if preview is skipped
-    }
-  };
-
   const pendingImagesRef = useRef([]);
   pendingImagesRef.current = pendingImages;
 
   useEffect(() => {
-    loadPreviewNumbers(false);
     return () => {
       pendingImagesRef.current.forEach((item) => {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       });
     };
   }, []);
-
-  // Live auto-refresh if another operator claims the previewed order/bill number while this form is open
-  useEffect(() => {
-    if (numbersDirtyRef.current || submitting || !orderNumber) return;
-    const cleanOrd = orderNumber.trim().toUpperCase();
-    const cleanBill = billNo.trim().toUpperCase();
-    const taken = orders.some(
-      (o) =>
-        String(o.id || '').toUpperCase() === cleanOrd ||
-        (cleanBill && String(o.billNo || '').toUpperCase() === cleanBill)
-    );
-    if (taken) {
-      loadPreviewNumbers(false);
-    }
-  }, [orders, orderNumber, billNo, submitting]);
 
   useEffect(() => {
     if (customerMode === 'existing' && !customerId && customers.length > 0) {
@@ -229,9 +199,9 @@ export function NewOrderView({
   };
 
   const handleClear = () => {
-    numbersDirtyRef.current = false;
     submitIdempotencyKeyRef.current = null;
-    loadPreviewNumbers(true);
+    setOrderNumber('');
+    setBillNo('');
     setCustomerMode(customers.length > 0 ? 'existing' : 'new');
     setCustomerId(customers[0]?.id || '');
     setNewCustomerName('');
@@ -297,15 +267,29 @@ export function NewOrderView({
     e?.preventDefault();
     if (submitting) return;
 
-    let cleanOrdNo = orderNumber.trim().toUpperCase();
-    let cleanBillNo = billNo.trim().toUpperCase();
+    const cleanOrdNo = orderNumber.trim().toUpperCase();
+    const cleanBillNo = billNo.trim().toUpperCase();
     if (!cleanOrdNo || !cleanBillNo) {
       setError('Order number and Bill no are required.');
       return;
     }
-    if (numbersDirtyRef.current && orders.some((o) => o.id.toUpperCase() === cleanOrdNo)) {
+    if (!/^[A-Z0-9-]+$/.test(cleanOrdNo) || cleanOrdNo.length > 32) {
+      setError('Order number may only contain letters, numbers, and hyphens (max 32 characters).');
+      return;
+    }
+    if (!/^[A-Z0-9-]+$/.test(cleanBillNo) || cleanBillNo.length > 32) {
+      setError('Bill no may only contain letters, numbers, and hyphens (max 32 characters).');
+      return;
+    }
+    if (orders.some((o) => String(o.id || '').toUpperCase() === cleanOrdNo)) {
       setError(
         `Order number ${cleanOrdNo} has already been assigned to another order. Please enter a different order number.`
+      );
+      return;
+    }
+    if (orders.some((o) => String(o.billNo || '').toUpperCase() === cleanBillNo)) {
+      setError(
+        `Bill no ${cleanBillNo} has already been assigned to another order. Please enter a different bill number.`
       );
       return;
     }
@@ -363,15 +347,11 @@ export function NewOrderView({
     setUploadProgress(0);
 
     try {
-      const attemptCreate = async (targetOrdNo, targetBillNo, idemKey, { autoAllocate = false } = {}) => {
+      const attemptCreate = async (targetOrdNo, targetBillNo, idemKey) => {
         const payload = {
           idempotencyKey: idemKey,
-          ...(autoAllocate
-            ? {}
-            : {
-                orderNumber: targetOrdNo,
-                billNo: targetBillNo,
-              }),
+          orderNumber: targetOrdNo,
+          billNo: targetBillNo,
           customerMode,
           ...(customerMode === 'existing'
             ? { customerId }
@@ -429,59 +409,20 @@ export function NewOrderView({
         }
       };
 
-      const autoAllocate = !numbersDirtyRef.current;
-
-      // If user did not manually override order/bill numbers, refresh right before upload & submit
-      if (autoAllocate) {
-        try {
-          const fresh = await factoryApi.previewNextNumbers();
-          if (fresh?.nextOrderNumber) {
-            cleanOrdNo = fresh.nextOrderNumber;
-            setOrderNumber(cleanOrdNo);
-          }
-          if (fresh?.nextBillNumber) {
-            cleanBillNo = fresh.nextBillNumber;
-            setBillNo(cleanBillNo);
-          }
-        } catch {
-          // Proceed; server will allocate atomically if no image is attached
-        }
-      }
-
       if (!submitIdempotencyKeyRef.current) {
         submitIdempotencyKeyRef.current = createIdempotencyKey('ord');
       }
 
-      let lastErr = null;
-      const maxAttempts = autoAllocate ? 3 : 1;
-      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-        try {
-          await attemptCreate(cleanOrdNo, cleanBillNo, submitIdempotencyKeyRef.current, {
-            autoAllocate,
-          });
-          lastErr = null;
-          break;
-        } catch (err) {
-          lastErr = err;
-          const isAlreadyExists = String(err?.code || '').includes('already-exists');
-          if (isAlreadyExists && autoAllocate && attempt < maxAttempts - 1) {
-            const fresh = await factoryApi.previewNextNumbers();
-            cleanOrdNo = fresh?.nextOrderNumber || cleanOrdNo;
-            cleanBillNo = fresh?.nextBillNumber || cleanBillNo;
-            setOrderNumber(cleanOrdNo);
-            setBillNo(cleanBillNo);
-            submitIdempotencyKeyRef.current = createIdempotencyKey('ord');
-            continue;
-          }
-          if (isAlreadyExists) {
-            throw new Error(
-              `Order number ${cleanOrdNo} or Bill ${cleanBillNo} was just assigned to another order. Please update the number or clear it to auto-assign.`
-            );
-          }
-          throw err;
+      try {
+        await attemptCreate(cleanOrdNo, cleanBillNo, submitIdempotencyKeyRef.current);
+      } catch (err) {
+        if (String(err?.code || '').includes('already-exists')) {
+          throw new Error(
+            `Order number ${cleanOrdNo} or Bill ${cleanBillNo} already exists. Please enter a different number.`
+          );
         }
+        throw err;
       }
-      if (lastErr) throw lastErr;
       submitIdempotencyKeyRef.current = null;
     } catch (err) {
       setError(extractFirebaseErrorMessage(err, 'Unable to create order.'));
@@ -599,22 +540,20 @@ export function NewOrderView({
                 <Input
                   id="no-order-no"
                   label="Order Number"
-                  placeholder="ORD-2409"
+                  placeholder="e.g. ORD-2409"
+                  maxLength={32}
+                  required
                   value={orderNumber}
-                  onChange={(e) => {
-                    numbersDirtyRef.current = true;
-                    setOrderNumber(e.target.value);
-                  }}
+                  onChange={(e) => setOrderNumber(e.target.value)}
                 />
                 <Input
                   id="no-bill-no"
                   label="Bill No"
-                  placeholder="AP-1089"
+                  placeholder="e.g. AP-1089"
+                  maxLength={32}
+                  required
                   value={billNo}
-                  onChange={(e) => {
-                    numbersDirtyRef.current = true;
-                    setBillNo(e.target.value);
-                  }}
+                  onChange={(e) => setBillNo(e.target.value)}
                 />
               </div>
 
