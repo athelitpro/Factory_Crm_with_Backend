@@ -57,6 +57,8 @@ function mapFirebaseAuthUser(fbUser, claims = {}) {
   };
 }
 
+let signInValidationDepth = 0;
+
 export async function signInFactoryUser({ email, password, expectedRole, rememberMe }) {
   if (!auth) {
     throw new Error('Firebase Auth is not initialized. Check your .env.local configuration.');
@@ -68,29 +70,34 @@ export async function signInFactoryUser({ email, password, expectedRole, remembe
   );
 
   let cred;
+  signInValidationDepth += 1;
   try {
-    cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
-  } catch (err) {
-    throw new Error(extractFirebaseErrorMessage(err, 'Invalid email or password.'));
+    try {
+      cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+    } catch (err) {
+      throw new Error(extractFirebaseErrorMessage(err, 'Invalid email or password.'));
+    }
+
+    const tokenResult = await cred.user.getIdTokenResult(true);
+    const role = tokenResult.claims?.role;
+
+    if (role !== 'admin' && role !== 'staff') {
+      await signOut(auth);
+      throw new Error('This account is not authorized for the Factory CRM.');
+    }
+
+    if (expectedRole && role !== expectedRole) {
+      await signOut(auth);
+      const actualLabel = role === 'admin' ? 'Admin Login' : 'Staff Login';
+      throw new Error(
+        `Your account has ${role.toUpperCase()} permissions. Switch to the "${actualLabel}" tab to sign in.`
+      );
+    }
+
+    return mapFirebaseAuthUser(cred.user, tokenResult.claims);
+  } finally {
+    signInValidationDepth = Math.max(0, signInValidationDepth - 1);
   }
-
-  const tokenResult = await cred.user.getIdTokenResult(true);
-  const role = tokenResult.claims?.role;
-
-  if (role !== 'admin' && role !== 'staff') {
-    await signOut(auth);
-    throw new Error('This account is not authorized for the Factory CRM.');
-  }
-
-  if (expectedRole && role !== expectedRole) {
-    await signOut(auth);
-    const actualLabel = role === 'admin' ? 'Admin Login' : 'Staff Login';
-    throw new Error(
-      `Your account has ${role.toUpperCase()} permissions. Switch to the "${actualLabel}" tab to sign in.`
-    );
-  }
-
-  return mapFirebaseAuthUser(cred.user, tokenResult.claims);
 }
 
 export async function sendFactoryPasswordReset(email) {
@@ -133,6 +140,9 @@ export function subscribeFactoryAuth(onUser, onAuthError) {
   return onAuthStateChanged(
     auth,
     async (fbUser) => {
+      if (signInValidationDepth > 0) {
+        return;
+      }
       if (!fbUser) {
         onUser(null);
         return;

@@ -356,4 +356,45 @@ describe('Designer Stage Authority, Department Templates & Approval Logs', () =>
     await callFn('markOrderDispatched', { orderId });
     assert.equal((await adminDb.collection('archivedOrders').doc(orderId).get()).exists, true);
   });
+
+  it('supports Admin setting initial/new staff password and returning copyable setupLink on reset', async () => {
+    await signInAsAdmin();
+
+    // 1. Explicit password on create skips reset link
+    const createdWithPwd = await callFn('createStaffAccount', {
+      name: 'Demo Staff',
+      email: 'demo.pwd@athelitpro.test',
+      password: 'DemoPassword123!',
+      authRole: 'staff',
+      role: 'Designer',
+      department: 'Designing',
+      shift: 'General (09:00 - 18:00)',
+    });
+    assert.equal(createdWithPwd.passwordSetByAdmin, true);
+    assert.equal(createdWithPwd.setupLink, null);
+
+    // 2. Admin can set new password on another staff account (and never stores password in Firestore)
+    await callFn('updateStaffAccount', {
+      staffId: createdWithPwd.staffId,
+      patch: { password: 'NewDemoPassword456!' },
+    });
+    const staffSnap = (await adminDb.collection('staff').doc(createdWithPwd.staffId).get()).data();
+    assert.equal('password' in staffSnap, false);
+
+    // 3. Admin cannot bypass re-auth on self via updateStaffAccount password patch
+    await assertHttpsError(
+      callFn('updateStaffAccount', {
+        staffId: 'stf-admin',
+        patch: { password: 'ShouldNotWork123!' },
+      }),
+      'failed-precondition'
+    );
+
+    // 4. resendStaffPasswordSetupEmail returns a copyable setupLink
+    const resetRes = await callFn('resendStaffPasswordSetupEmail', {
+      staffId: createdWithPwd.staffId,
+    });
+    assert.equal(resetRes.staffId, createdWithPwd.staffId);
+    assert.ok(typeof resetRes.setupLink === 'string' && resetRes.setupLink.length > 10);
+  });
 });

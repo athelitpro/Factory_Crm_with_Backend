@@ -199,8 +199,10 @@ export const createStaffAccount = createCallable('createStaffAccount', { maxInst
         )
       : [];
 
+  const hasExplicitPassword =
+    data.password !== undefined && data.password !== null && data.password !== '';
   let password;
-  if (data.password !== undefined && data.password !== null && data.password !== '') {
+  if (hasExplicitPassword) {
     password = requireNonEmptyString(data.password, 'password', { maxLength: 128 });
     if (password.length < 6) {
       throw new HttpsError('invalid-argument', 'password must be at least 6 characters.');
@@ -325,17 +327,24 @@ export const createStaffAccount = createCallable('createStaffAccount', { maxInst
   }
 
   let passwordSetupEmailSent = false;
-  try {
-    const emailResult = await generateAndSendStaffPasswordSetupEmail({ email, name });
-    passwordSetupEmailSent = emailResult.sent;
-  } catch {
-    passwordSetupEmailSent = false;
+  let setupLink = null;
+  if (!hasExplicitPassword) {
+    try {
+      const emailResult = await generateAndSendStaffPasswordSetupEmail({ email, name });
+      passwordSetupEmailSent = Boolean(emailResult?.sent);
+      setupLink = emailResult?.setupLink || null;
+    } catch {
+      passwordSetupEmailSent = false;
+      setupLink = null;
+    }
   }
 
   return {
     staffId,
     uid: userRecord.uid,
     passwordSetupEmailSent,
+    passwordSetByAdmin: hasExplicitPassword,
+    setupLink,
   };
 });
 
@@ -361,6 +370,7 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
       'permissions',
       'approvalScopeMode',
       'approvedStageIds',
+      'password',
     ],
     'updateStaffAccount.patch'
   );
@@ -414,6 +424,16 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
       APPROVAL_SCOPE_MODES,
       'patch.approvalScopeMode'
     );
+  }
+
+  let newPassword = '';
+  let passwordChanged = false;
+  if (patch.password !== undefined && patch.password !== null && patch.password !== '') {
+    newPassword = requireNonEmptyString(patch.password, 'patch.password', { maxLength: 128 });
+    if (newPassword.length < 6) {
+      throw new HttpsError('invalid-argument', 'Password must be at least 6 characters.');
+    }
+    passwordChanged = true;
   }
 
   const db = getFirestore();
@@ -471,6 +491,13 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
       normalizedPatch.disabled !== undefined
         ? normalizedPatch.disabled
         : Boolean(existing.disabled);
+
+    if (passwordChanged && actor.staffId === staffId) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Use Settings -> Account Profile to change your own password.'
+      );
+    }
 
     const losingAdminCapability =
       (existing.authRole === 'admin' && existing.disabled !== true) &&
@@ -571,6 +598,8 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
         : 'staff_enabled'
       : permsChanged
       ? 'staff_permissions_updated'
+      : passwordChanged
+      ? 'staff_password_updated'
       : 'staff_updated';
 
     const actionLabel = roleChanged
@@ -583,6 +612,8 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
         : 'Enabled staff account'
       : permsChanged
       ? 'Updated staff permissions'
+      : passwordChanged
+      ? 'Updated staff password'
       : 'Updated staff account';
 
     writeAuditAndActivity(tx, db, {
@@ -613,6 +644,7 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
     if (authEmailChanged) authUpdates.email = nextEmail;
     if (nextDisplayName) authUpdates.displayName = nextDisplayName;
     if (disabledChanged) authUpdates.disabled = nextDisabled;
+    if (passwordChanged) authUpdates.password = newPassword;
 
     let authUpdated = false;
     try {
@@ -627,7 +659,7 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
           staffId,
         });
         await auth.revokeRefreshTokens(targetUid);
-      } else if (authEmailChanged || disabledChanged) {
+      } else if (authEmailChanged || disabledChanged || passwordChanged) {
         await auth.revokeRefreshTokens(targetUid);
       }
     } catch (err) {
@@ -728,6 +760,7 @@ export const resendStaffPasswordSetupEmail = createCallable(
     return {
       staffId,
       sent: Boolean(emailResult?.sent),
+      setupLink: emailResult?.setupLink || null,
     };
   }
 );

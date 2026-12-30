@@ -21,6 +21,10 @@ import {
   CheckSquare,
   SlidersHorizontal,
   User,
+  Eye,
+  EyeOff,
+  Copy,
+  X,
 } from 'lucide-react';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
@@ -157,6 +161,8 @@ export function StaffView({
 
   // Global feedback banners
   const [banner, setBanner] = useState('');
+  const [bannerSetupLink, setBannerSetupLink] = useState('');
+  const [copiedLink, setCopiedLink] = useState(false);
   const [updatingStaffId, setUpdatingStaffId] = useState('');
   const [resettingStaffId, setResettingStaffId] = useState('');
 
@@ -169,6 +175,8 @@ export function StaffView({
   const [createOpen, setCreateOpen] = useState(false);
   const [cName, setCName] = useState('');
   const [cEmail, setCEmail] = useState('');
+  const [cPassword, setCPassword] = useState('');
+  const [cShowPassword, setCShowPassword] = useState(false);
   const [cRoleTitle, setCRoleTitle] = useState('');
   const [cAuthRole, setCAuthRole] = useState('staff');
   const [cDept, setCDept] = useState(deptOptions[0] || 'Designing');
@@ -201,6 +209,8 @@ export function StaffView({
   const [eAuthRole, setEAuthRole] = useState('staff');
   const [eStatus, setEStatus] = useState('Active');
   const [eDisabled, setEDisabled] = useState(false);
+  const [ePassword, setEPassword] = useState('');
+  const [eShowPassword, setEShowPassword] = useState(false);
   const [ePresetId, setEPresetId] = useState('');
   const [eModules, setEModules] = useState([]);
   const [ePermissions, setEPermissions] = useState([]);
@@ -225,6 +235,8 @@ export function StaffView({
     setEAuthRole(selectedMember.authRole || 'staff');
     setEStatus(selectedMember.status || 'Active');
     setEDisabled(Boolean(selectedMember.disabled));
+    setEPassword('');
+    setEShowPassword(false);
     setEPresetId('');
     setEModules(
       Array.isArray(selectedMember.modules) ? [...selectedMember.modules] : [...DEFAULT_STAFF_MODULES]
@@ -255,6 +267,8 @@ export function StaffView({
     const dept = defaultDept || selectedDepartment || deptOptions[0] || 'Designing';
     setCName('');
     setCEmail('');
+    setCPassword('');
+    setCShowPassword(false);
     setCRoleTitle('');
     setCAuthRole('staff');
     setCDept(dept);
@@ -305,12 +319,17 @@ export function StaffView({
       setCreateError('Full Name and Work Email are required.');
       return;
     }
+    if (cPassword && cPassword.length < 6) {
+      setCreateError('Initial Password must be at least 6 characters (or leave blank for a setup link).');
+      return;
+    }
     setCreateError('');
     setSavingCreate(true);
     try {
       const payload = {
         name: cName.trim(),
         email: cEmail.trim(),
+        ...(cPassword ? { password: cPassword } : {}),
         authRole: cAuthRole,
         role: cRoleTitle.trim(),
         department: cDept,
@@ -325,11 +344,20 @@ export function StaffView({
           : {}),
       };
       const result = await onAddStaff(payload);
+      setBannerSetupLink(result?.setupLink || '');
+      setCopiedLink(false);
+      const loginTabHint =
+        cAuthRole === 'staff'
+          ? ' Sign in using the "Staff Login" tab.'
+          : ' Sign in using the "Admin Login" tab.';
       setBanner(
-        result?.passwordSetupEmailSent
-          ? `Created ${cAuthRole} account for ${cName.trim()} (${cEmail.trim()}) and sent password setup email.`
-          : `Created ${cAuthRole} account for ${cName.trim()} (${cEmail.trim()}). Ask them to click "Forgot password?" on the login page to set their password.`
+        result?.passwordSetByAdmin
+          ? `Created ${cAuthRole} account for ${cName.trim()} (${cEmail.trim()}) with the password you set.${loginTabHint}`
+          : result?.setupLink
+          ? `Created ${cAuthRole} account for ${cName.trim()} (${cEmail.trim()}). No email sender is active yet — copy the one-time password setup link below or use "Forgot password?" on the login page.${loginTabHint}`
+          : `Created ${cAuthRole} account for ${cName.trim()} (${cEmail.trim()}). Ask them to click "Forgot password?" on the login page to set their password.${loginTabHint}`
       );
+      setCPassword('');
       setCreateOpen(false);
     } catch (err) {
       setCreateError(extractFirebaseErrorMessage(err, 'Unable to create staff account.'));
@@ -345,6 +373,10 @@ export function StaffView({
       setEditError('Full Name and Work Email are required.');
       return;
     }
+    if (ePassword && ePassword.length < 6) {
+      setEditError('New Password must be at least 6 characters.');
+      return;
+    }
     setEditError('');
     setSavingEdit(true);
     try {
@@ -357,6 +389,7 @@ export function StaffView({
         authRole: eAuthRole,
         status: eStatus,
         disabled: eDisabled,
+        ...(ePassword ? { password: ePassword } : {}),
         ...(eAuthRole === 'staff'
           ? {
               modules: eModules,
@@ -367,7 +400,13 @@ export function StaffView({
           : {}),
       };
       await onUpdateStaff(selectedMember.id, patch);
-      setBanner(`Saved profile & access controls for ${eName.trim()}.`);
+      setBannerSetupLink('');
+      setBanner(
+        ePassword
+          ? `Saved profile, access controls, and updated password for ${eName.trim()}.`
+          : `Saved profile & access controls for ${eName.trim()}.`
+      );
+      setEPassword('');
     } catch (err) {
       setEditError(extractFirebaseErrorMessage(err, 'Unable to update staff account.'));
     } finally {
@@ -400,8 +439,12 @@ export function StaffView({
     setResettingStaffId(member.id);
     try {
       const res = await onResendPasswordReset(member.id);
+      setBannerSetupLink(res?.setupLink || '');
+      setCopiedLink(false);
       setBanner(
-        res?.sent
+        res?.setupLink
+          ? `Generated a one-time password setup link for ${member.email}. Copy and share it below (or they can use "Forgot password?" on the login page).`
+          : res?.sent
           ? `Password reset email queued for ${member.email}.`
           : `Logged password reset request for ${member.email}. Ask them to click "Forgot password?" on the login page.`
       );
@@ -476,8 +519,65 @@ export function StaffView({
 
   const openMemberProfile = (member, tab = 'overview') => {
     setBanner('');
+    setBannerSetupLink('');
     setSelectedStaffId(member.id);
     setMemberTab(tab);
+  };
+
+  const handleCopySetupLink = async () => {
+    if (!bannerSetupLink) return;
+    try {
+      await navigator.clipboard.writeText(bannerSetupLink);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      window.prompt('Copy this one-time password setup link:', bannerSetupLink);
+    }
+  };
+
+  const renderBanner = () => {
+    if (!banner) return null;
+    return (
+      <div
+        className="ui-alert ui-alert--success"
+        style={{ display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'stretch' }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+            <span>{banner}</span>
+          </span>
+          <button
+            type="button"
+            className="ui-icon-btn"
+            onClick={() => {
+              setBanner('');
+              setBannerSetupLink('');
+            }}
+            aria-label="Dismiss notice"
+          >
+            <X size={14} />
+          </button>
+        </div>
+        {bannerSetupLink && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <input
+              type="text"
+              readOnly
+              className="ui-input ui-input--sm"
+              style={{ flex: 1, minWidth: 220, fontSize: 12 }}
+              value={bannerSetupLink}
+              aria-label="One-time password setup link"
+              onFocus={(e) => e.target.select()}
+            />
+            <Button type="button" size="sm" variant="secondary" onClick={handleCopySetupLink}>
+              <Copy size={13} />
+              <span>{copiedLink ? 'Copied!' : 'Copy Setup Link'}</span>
+            </Button>
+          </div>
+        )}
+      </div>
+    );
   };
 
   // =========================================================================
@@ -525,12 +625,7 @@ export function StaffView({
           </span>
         </div>
 
-        {banner && (
-          <div className="ui-alert ui-alert--success">
-            <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
-            <span>{banner}</span>
-          </div>
-        )}
+        {renderBanner()}
 
         {/* Member Header Banner */}
         <div className="stf-banner">
@@ -1004,6 +1099,27 @@ export function StaffView({
                     ))}
                   </select>
                 </div>
+                {!isSelf && (
+                  <Input
+                    id="sp-new-password"
+                    type={eShowPassword ? 'text' : 'password'}
+                    label="Set New Password (Optional)"
+                    placeholder="Min 6 chars — leave blank to keep current"
+                    value={ePassword}
+                    onChange={(ev) => setEPassword(ev.target.value)}
+                    autoComplete="new-password"
+                    trailing={
+                      <button
+                        type="button"
+                        className="ui-icon-btn"
+                        onClick={() => setEShowPassword((p) => !p)}
+                        aria-label={eShowPassword ? 'Hide password' : 'Show password'}
+                      >
+                        {eShowPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                    }
+                  />
+                )}
               </div>
 
               <label
@@ -1249,6 +1365,27 @@ export function StaffView({
               ))}
             </select>
           </div>
+          <div style={{ gridColumn: '1 / -1' }}>
+            <Input
+              id="staff-initial-password"
+              type={cShowPassword ? 'text' : 'password'}
+              label="Initial Password (Optional)"
+              placeholder="Set a password (min 6 chars) to log in immediately, or leave blank for a setup link"
+              value={cPassword}
+              onChange={(e) => setCPassword(e.target.value)}
+              autoComplete="new-password"
+              trailing={
+                <button
+                  type="button"
+                  className="ui-icon-btn"
+                  onClick={() => setCShowPassword((p) => !p)}
+                  aria-label={cShowPassword ? 'Hide password' : 'Show password'}
+                >
+                  {cShowPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              }
+            />
+          </div>
         </div>
 
         {cAuthRole === 'staff' && (
@@ -1304,7 +1441,9 @@ export function StaffView({
         )}
 
         <div style={{ fontSize: 12, color: 'var(--color-ink-muted)' }}>
-          A Firebase Auth login account will be created immediately with these exact permissions.
+          {cAuthRole === 'staff'
+            ? 'Staff accounts sign in using the "Staff Login" tab with their work email and password.'
+            : 'Admin accounts sign in using the "Admin Login" tab with their work email and password.'}
         </div>
       </form>
     </Modal>
@@ -1349,12 +1488,7 @@ export function StaffView({
           </span>
         </div>
 
-        {banner && (
-          <div className="ui-alert ui-alert--success">
-            <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
-            <span>{banner}</span>
-          </div>
-        )}
+        {renderBanner()}
 
         <div className="stf-banner">
           <div className="stf-banner__left">
@@ -1602,12 +1736,7 @@ export function StaffView({
         </Button>
       </div>
 
-      {banner && (
-        <div className="ui-alert ui-alert--success">
-          <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
-          <span>{banner}</span>
-        </div>
-      )}
+      {renderBanner()}
 
       {/* KPI Strip */}
       <div className="stf-kpis">
