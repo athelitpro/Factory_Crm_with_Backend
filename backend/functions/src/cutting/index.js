@@ -53,6 +53,7 @@ export const assignCuttingTable = createCallable('assignCuttingTable', async (re
         `Order ${orderId} is not in the Cutting stage.`
       );
     }
+    assertCanApproveStage(actor, currentStage.id, currentStage.name);
     if (order.cuttingTableId) {
       throw new HttpsError(
         'failed-precondition',
@@ -128,10 +129,11 @@ export const reassignCuttingTable = createCallable('reassignCuttingTable', async
     const orderRef = db.collection('orders').doc(orderId);
     const newTableRef = db.collection('cuttingTables').doc(newTableId);
 
-    const [orderSnap, newTableSnap, assignedTablesSnap] = await Promise.all([
+    const [orderSnap, newTableSnap, assignedTablesSnap, stages] = await Promise.all([
       tx.get(orderRef),
       tx.get(newTableRef),
       tx.get(db.collection('cuttingTables').where('assignedOrderId', '==', orderId)),
+      loadOrderedStages(tx, db),
     ]);
 
     if (!orderSnap.exists) {
@@ -143,6 +145,8 @@ export const reassignCuttingTable = createCallable('reassignCuttingTable', async
 
     const order = orderSnap.data();
     const newTable = newTableSnap.data();
+    const currentStage = stages.find((s) => s.id === order.stageId) || { id: order.stageId, name: 'Cutting' };
+    assertCanApproveStage(actor, currentStage.id, currentStage.name);
 
     let oldTableSnap = assignedTablesSnap.docs[0] || null;
     if (!oldTableSnap && order.cuttingTableId) {
@@ -244,11 +248,16 @@ export const startCutting = createCallable('startCutting', async (request) => {
     const actor = await resolveStaffActor(tx, db, caller);
     assertStaffPermission(actor, 'cutting.start');
     const orderRef = db.collection('orders').doc(orderId);
-    const orderSnap = await tx.get(orderRef);
+    const [orderSnap, stages] = await Promise.all([
+      tx.get(orderRef),
+      loadOrderedStages(tx, db),
+    ]);
     if (!orderSnap.exists) {
       throw new HttpsError('not-found', `Order ${orderId} not found.`);
     }
     const order = orderSnap.data();
+    const currentStage = stages.find((s) => s.id === order.stageId) || { id: order.stageId, name: 'Cutting' };
+    assertCanApproveStage(actor, currentStage.id, currentStage.name);
 
     if (!order.cuttingTableId) {
       throw new HttpsError(
@@ -325,11 +334,16 @@ export const pauseCutting = createCallable('pauseCutting', async (request) => {
     const actor = await resolveStaffActor(tx, db, caller);
     assertStaffPermission(actor, 'cutting.pause');
     const orderRef = db.collection('orders').doc(orderId);
-    const orderSnap = await tx.get(orderRef);
+    const [orderSnap, stages] = await Promise.all([
+      tx.get(orderRef),
+      loadOrderedStages(tx, db),
+    ]);
     if (!orderSnap.exists) {
       throw new HttpsError('not-found', `Order ${orderId} not found.`);
     }
     const order = orderSnap.data();
+    const currentStage = stages.find((s) => s.id === order.stageId) || { id: order.stageId, name: 'Cutting' };
+    assertCanApproveStage(actor, currentStage.id, currentStage.name);
 
     if (!order.cuttingTableId) {
       throw new HttpsError('failed-precondition', 'Order is not assigned to a cutting table.');
@@ -394,11 +408,16 @@ export const resumeCutting = createCallable('resumeCutting', async (request) => 
     const actor = await resolveStaffActor(tx, db, caller);
     assertStaffPermission(actor, 'cutting.resume');
     const orderRef = db.collection('orders').doc(orderId);
-    const orderSnap = await tx.get(orderRef);
+    const [orderSnap, stages] = await Promise.all([
+      tx.get(orderRef),
+      loadOrderedStages(tx, db),
+    ]);
     if (!orderSnap.exists) {
       throw new HttpsError('not-found', `Order ${orderId} not found.`);
     }
     const order = orderSnap.data();
+    const currentStage = stages.find((s) => s.id === order.stageId) || { id: order.stageId, name: 'Cutting' };
+    assertCanApproveStage(actor, currentStage.id, currentStage.name);
 
     if (!order.cuttingTableId) {
       throw new HttpsError('failed-precondition', 'Order is not assigned to a cutting table.');

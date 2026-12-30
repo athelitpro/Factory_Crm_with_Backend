@@ -90,6 +90,7 @@ function mergeAuditPages(latestPage, existingLogs) {
 export function App() {
   const [user, setUser] = useState(null);
   const [staffProfile, setStaffProfile] = useState(null);
+  const [staffProfileLoaded, setStaffProfileLoaded] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState('');
 
@@ -152,6 +153,7 @@ export function App() {
     setActionError('');
     setArchiveError('');
     setStaffProfile(null);
+    setStaffProfileLoaded(false);
     setSearchQuery('');
     setSelectedOrderId(null);
     loadedExtraAuditRef.current = false;
@@ -190,19 +192,26 @@ export function App() {
   useEffect(() => {
     if (user?.role !== 'staff' || !user?.staffId) {
       setStaffProfile(null);
+      setStaffProfileLoaded(true);
       return undefined;
     }
+    setStaffProfileLoaded(false);
     const unsub = subscribeOwnStaffProfile(
       user.staffId,
       (profile) => {
         if (!profile || profile.disabled === true) {
           setAuthError('Your staff account has been disabled by an administrator.');
+          setStaffProfileLoaded(true);
           signOutFactory().catch(() => null);
           return;
         }
         setStaffProfile(profile);
+        setStaffProfileLoaded(true);
       },
-      (msg) => setWorkspaceError(msg)
+      (msg) => {
+        setWorkspaceError(msg);
+        setStaffProfileLoaded(true);
+      }
     );
     return () => unsub();
   }, [user?.role, user?.staffId]);
@@ -533,7 +542,7 @@ export function App() {
     setActivePage('new-order');
   };
 
-  if (authLoading) {
+  if (authLoading || (user && user.role === 'staff' && !staffProfileLoaded)) {
     return (
       <div
         style={{
@@ -586,19 +595,13 @@ export function App() {
         }
       : {
           ...user,
-          modules: Array.isArray(staffProfile?.modules)
-            ? staffProfile.modules
-            : DEFAULT_STAFF_MODULES,
-          permissions: Array.isArray(staffProfile?.permissions)
-            ? staffProfile.permissions
-            : DEFAULT_STAFF_PERMISSIONS,
+          modules: Array.isArray(staffProfile?.modules) ? staffProfile.modules : [],
+          permissions: Array.isArray(staffProfile?.permissions) ? staffProfile.permissions : [],
           approvalScopeMode:
             staffProfile?.approvalScopeMode === 'all' ||
             staffProfile?.approvalScopeMode === 'assigned_stages'
               ? staffProfile.approvalScopeMode
-              : Array.isArray(staffProfile?.approvedStageIds)
-              ? 'assigned_stages'
-              : 'all',
+              : 'assigned_stages',
           approvedStageIds: Array.isArray(staffProfile?.approvedStageIds)
             ? staffProfile.approvedStageIds
             : [],
@@ -672,6 +675,16 @@ export function App() {
       ? { id: 'messages', label: 'Customer Messages' }
       : navItems.find((n) => n.id === activePage) || navItems[0];
   const selectedOrder = orders.find((o) => o.id === selectedOrderId) || null;
+
+  const allowedNavIds = new Set(navItems.map((n) => n.id));
+  if (canCreateOrder) allowedNavIds.add('new-order');
+  if (effectiveUser.role === 'admin') allowedNavIds.add('messages');
+  const canNavigateTo = (pageId) => allowedNavIds.has(pageId);
+  const safeNavigate = (pageId) => {
+    if (!canNavigateTo(pageId)) return;
+    setActionError('');
+    setActivePage(pageId);
+  };
 
   return (
     <AppShell
@@ -781,7 +794,8 @@ export function App() {
               activityLog={activityLog}
               searchQuery={searchQuery}
               onSelectOrder={(o) => setSelectedOrderId(o.id)}
-              onNavigate={setActivePage}
+              onNavigate={safeNavigate}
+              canNavigateTo={canNavigateTo}
               onNewOrder={canCreateOrder ? handleTriggerNewOrder : undefined}
             />
           )}
@@ -808,10 +822,13 @@ export function App() {
               cuttingTables={cuttingTables}
               userRole={effectiveUser.role}
               permissions={effectiveUser.permissions}
+              approvalScopeMode={effectiveUser.approvalScopeMode}
+              approvedStageIds={effectiveUser.approvedStageIds}
               searchQuery={searchQuery}
               onSelectOrder={(o) => setSelectedOrderId(o.id)}
               onAssignTable={handleAssignCuttingTable}
-              onNavigate={setActivePage}
+              onNavigate={safeNavigate}
+              canNavigateTo={canNavigateTo}
             />
           )}
 
@@ -823,6 +840,8 @@ export function App() {
               customers={customers}
               userRole={effectiveUser.role}
               permissions={effectiveUser.permissions}
+              approvalScopeMode={effectiveUser.approvalScopeMode}
+              approvedStageIds={effectiveUser.approvedStageIds}
               searchQuery={searchQuery}
               onSelectOrder={(o) => setSelectedOrderId(o.id)}
               onStartCutting={handleStartCutting}
@@ -830,7 +849,8 @@ export function App() {
               onResumeCutting={handleResumeCutting}
               onCompleteCutting={handleCompleteCutting}
               onReassignTable={handleReassignCuttingTable}
-              onNavigate={setActivePage}
+              onNavigate={safeNavigate}
+              canNavigateTo={canNavigateTo}
             />
           )}
 
@@ -912,7 +932,7 @@ export function App() {
               cuttingTables={cuttingTables}
               factorySettings={factorySettings}
               onSelectOrder={(o) => setSelectedOrderId(o.id)}
-              onNavigate={setActivePage}
+              onNavigate={safeNavigate}
             />
           )}
 

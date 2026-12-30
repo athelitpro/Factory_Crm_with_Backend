@@ -9,6 +9,7 @@ import { CUTTING_TABLE_STATUSES } from '../../../../shared/constants';
 import {
   getCuttingStageId,
   hasClientPermission,
+  canClientApproveStage,
   matchesOrderSearch,
   formatDateTime,
 } from '../services/crmRepository';
@@ -20,16 +21,26 @@ export function CollectionLineView({
   cuttingTables = [],
   userRole = 'staff',
   permissions = [],
+  approvalScopeMode = 'assigned_stages',
+  approvedStageIds = [],
   searchQuery = '',
   onSelectOrder,
   onAssignTable,
   onNavigate,
+  canNavigateTo,
 }) {
   const [assignOrder, setAssignOrder] = useState(null);
   const [assigning, setAssigning] = useState(false);
-  const canAssignTable = hasClientPermission(userRole, permissions, 'cutting.assign');
-
   const cuttingStageId = getCuttingStageId(stages);
+  const canApproveCutting = canClientApproveStage(
+    userRole,
+    approvalScopeMode,
+    approvedStageIds,
+    cuttingStageId
+  );
+  const canAssignTable =
+    hasClientPermission(userRole, permissions, 'cutting.assign') && canApproveCutting;
+  const canOpenCuttingTables = canNavigateTo ? canNavigateTo('cutting-tables') : Boolean(onNavigate);
   const unassignedCuttingOrders = orders.filter(
     (o) =>
       o.stageId === cuttingStageId &&
@@ -54,7 +65,7 @@ export function CollectionLineView({
           <Badge tone={availableTablesCount > 0 ? 'success' : 'warning'}>
             {availableTablesCount} {availableTablesCount === 1 ? 'table' : 'tables'} available
           </Badge>
-          {onNavigate && (
+          {onNavigate && canOpenCuttingTables && (
             <Button variant="secondary" size="md" onClick={() => onNavigate('cutting-tables')}>
               <Scissors size={15} />
               <span>Cutting Tables</span>
@@ -74,7 +85,7 @@ export function CollectionLineView({
                 ? 'No unassigned Cutting-stage orders match your search.'
                 : 'All orders in the Cutting stage are currently assigned to cutting tables.'}
             </div>
-            {onNavigate && (
+            {onNavigate && canOpenCuttingTables && (
               <div style={{ marginTop: 14 }}>
                 <Button variant="primary" size="sm" onClick={() => onNavigate('cutting-tables')}>
                   View Cutting Tables

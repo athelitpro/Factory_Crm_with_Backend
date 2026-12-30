@@ -7,6 +7,41 @@ import {
 } from '../../../../../shared/constants';
 import { Button } from '../ui/Button';
 
+const MODULE_VIEW_PERM_MAP = {
+  orders: 'orders.view',
+  'new-order': 'orders.create',
+  production: 'production.view',
+  'order-history': 'dispatch.view',
+  reports: 'reports.view',
+};
+
+const ACTION_REQUIRED_VIEW_MAP = {
+  'orders.create': { perm: 'orders.view', mod: 'new-order' },
+  'orders.edit': { perm: 'orders.view', mod: 'orders' },
+  'orders.media_upload': { perm: 'orders.view', mod: 'orders' },
+  'orders.edit_booking': { perm: 'orders.view', mod: 'orders' },
+  'production.stage_status': { perm: 'production.view', mod: 'production' },
+  'production.advance': { perm: 'production.view', mod: 'production' },
+  'production.reverse': { perm: 'production.view', mod: 'production' },
+  'production.skip_stages': { perm: 'production.view', mod: 'production' },
+  'production.override': { perm: 'production.view', mod: 'production' },
+  'cutting.assign': { perm: 'cutting.view', mod: 'collection-line' },
+  'cutting.start': { perm: 'cutting.view', mod: 'cutting-tables' },
+  'cutting.pause': { perm: 'cutting.view', mod: 'cutting-tables' },
+  'cutting.resume': { perm: 'cutting.view', mod: 'cutting-tables' },
+  'cutting.complete': { perm: 'cutting.view', mod: 'cutting-tables' },
+  'dispatch.complete': { perm: 'dispatch.view', mod: 'order-history' },
+};
+
+const VIEW_PERM_TO_MODULE_MAP = {
+  'orders.view': ['orders'],
+  'orders.create': ['new-order'],
+  'production.view': ['production'],
+  'cutting.view': ['collection-line', 'cutting-tables'],
+  'dispatch.view': ['order-history'],
+  'reports.view': ['reports'],
+};
+
 const PERMISSION_GROUPS = ['Orders', 'Production', 'Cutting', 'Dispatch', 'Reports'];
 
 export function StaffAccessEditor({
@@ -25,11 +60,109 @@ export function StaffAccessEditor({
   onApplyDepartmentDefaults,
   departmentLabel = '',
 }) {
+  const addUnique = (list, items) => {
+    const next = [...list];
+    for (const it of items) {
+      if (!next.includes(it)) next.push(it);
+    }
+    return next;
+  };
+
   const toggleInList = (list, onChange, id) => {
     if (list.includes(id)) {
       onChange(list.filter((item) => item !== id));
     } else {
       onChange([...list, id]);
+    }
+  };
+
+  // Keep Visible CRM Screens cleanly paired with their required *.view permissions
+  const handleToggleModule = (modId) => {
+    const isTurningOn = !modules.includes(modId);
+    const nextModules = isTurningOn
+      ? [...modules, modId]
+      : modules.filter((m) => m !== modId);
+    onChangeModules(nextModules);
+
+    if (modId === 'collection-line' || modId === 'cutting-tables') {
+      const anyCuttingOn =
+        nextModules.includes('collection-line') || nextModules.includes('cutting-tables');
+      if (anyCuttingOn && !permissions.includes('cutting.view')) {
+        onChangePermissions([...permissions, 'cutting.view']);
+      } else if (!anyCuttingOn && permissions.includes('cutting.view')) {
+        onChangePermissions(
+          permissions.filter((p) => !p.startsWith('cutting.'))
+        );
+      }
+      return;
+    }
+
+    const pairedPerm = MODULE_VIEW_PERM_MAP[modId];
+    if (!pairedPerm) return;
+    if (isTurningOn && !permissions.includes(pairedPerm)) {
+      onChangePermissions([...permissions, pairedPerm]);
+    } else if (!isTurningOn && permissions.includes(pairedPerm)) {
+      if (pairedPerm === 'orders.view') {
+        onChangePermissions(
+          permissions.filter(
+            (p) => !['orders.view', 'orders.edit', 'orders.media_upload', 'orders.edit_booking'].includes(p)
+          )
+        );
+      } else if (pairedPerm === 'production.view') {
+        onChangePermissions(
+          permissions.filter((p) => !p.startsWith('production.'))
+        );
+      } else if (pairedPerm === 'dispatch.view') {
+        onChangePermissions(
+          permissions.filter((p) => !p.startsWith('dispatch.'))
+        );
+      } else {
+        onChangePermissions(permissions.filter((p) => p !== pairedPerm));
+      }
+    }
+  };
+
+  // Keep Action Permissions cleanly paired with the screen & view permission needed to use them
+  const handleTogglePermission = (permId) => {
+    const isTurningOn = !permissions.includes(permId);
+    if (isTurningOn) {
+      let nextPerms = addUnique(permissions, [permId]);
+      let nextMods = [...modules];
+      const req = ACTION_REQUIRED_VIEW_MAP[permId];
+      if (req) {
+        nextPerms = addUnique(nextPerms, [req.perm]);
+        nextMods = addUnique(nextMods, [req.mod]);
+      }
+      if (VIEW_PERM_TO_MODULE_MAP[permId]) {
+        nextMods = addUnique(nextMods, VIEW_PERM_TO_MODULE_MAP[permId]);
+      }
+      onChangePermissions(nextPerms);
+      if (nextMods.length !== modules.length) {
+        onChangeModules(nextMods);
+      }
+      return;
+    }
+
+    let nextPerms = permissions.filter((p) => p !== permId);
+    let nextMods = [...modules];
+    const linkedMods = VIEW_PERM_TO_MODULE_MAP[permId];
+    if (linkedMods) {
+      nextMods = nextMods.filter((m) => !linkedMods.includes(m));
+      if (permId === 'orders.view') {
+        nextPerms = nextPerms.filter(
+          (p) => !['orders.edit', 'orders.media_upload', 'orders.edit_booking'].includes(p)
+        );
+      } else if (permId === 'production.view') {
+        nextPerms = nextPerms.filter((p) => !p.startsWith('production.'));
+      } else if (permId === 'cutting.view') {
+        nextPerms = nextPerms.filter((p) => !p.startsWith('cutting.'));
+      } else if (permId === 'dispatch.view') {
+        nextPerms = nextPerms.filter((p) => !p.startsWith('dispatch.'));
+      }
+    }
+    onChangePermissions(nextPerms);
+    if (nextMods.length !== modules.length) {
+      onChangeModules(nextMods);
     }
   };
 
@@ -197,7 +330,15 @@ export function StaffAccessEditor({
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => onChangeModules(['overview', 'orders', 'production'])}
+              onClick={() => {
+                onChangeModules(['overview', 'orders', 'production']);
+                onChangePermissions(
+                  addUnique(
+                    permissions.filter((p) => !['orders.create', 'cutting.view', 'dispatch.view', 'reports.view'].includes(p) && !p.startsWith('cutting.') && !p.startsWith('dispatch.')),
+                    ['orders.view', 'production.view']
+                  )
+                );
+              }}
             >
               View Core
             </Button>
@@ -214,7 +355,7 @@ export function StaffAccessEditor({
                 <input
                   type="checkbox"
                   checked={checked}
-                  onChange={() => toggleInList(modules, onChangeModules, mod.id)}
+                  onChange={() => handleToggleModule(mod.id)}
                 />
                 <span>{mod.label}</span>
               </label>
@@ -250,9 +391,10 @@ export function StaffAccessEditor({
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() =>
-                onChangePermissions(['orders.view', 'production.view', 'dispatch.view', 'reports.view'])
-              }
+              onClick={() => {
+                onChangePermissions(['orders.view', 'production.view', 'dispatch.view', 'reports.view']);
+                onChangeModules(['overview', 'orders', 'production', 'order-history', 'reports']);
+              }}
             >
               View Only
             </Button>
@@ -275,7 +417,7 @@ export function StaffAccessEditor({
                       <input
                         type="checkbox"
                         checked={checked}
-                        onChange={() => toggleInList(permissions, onChangePermissions, perm.id)}
+                        onChange={() => handleTogglePermission(perm.id)}
                       />
                       <span>{perm.label}</span>
                     </label>

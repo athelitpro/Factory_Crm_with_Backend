@@ -189,6 +189,10 @@ export function OrderDetailModal({
     hasClientPermission(userRole, permissions, 'production.override');
   const canAdvanceStage = hasClientPermission(userRole, permissions, 'production.advance');
   const canReverseStage = hasClientPermission(userRole, permissions, 'production.reverse');
+  const canSkipStagePerm =
+    isAdmin ||
+    hasClientPermission(userRole, permissions, 'production.skip_stages') ||
+    hasClientPermission(userRole, permissions, 'production.override');
   const canStageStatusPerm =
     hasClientPermission(userRole, permissions, 'production.stage_status') || canAdvanceStage;
   const canApproveCurrentStage = canClientApproveStage(
@@ -207,13 +211,32 @@ export function OrderDetailModal({
   const canChangeStatusHere = canStageStatusPerm && canApproveCurrentStage;
   const canDispatch =
     hasClientPermission(userRole, permissions, 'dispatch.complete') && canApproveCurrentStage;
-  const canAssignCutting = hasClientPermission(userRole, permissions, 'cutting.assign');
-  const canStartCutting = hasClientPermission(userRole, permissions, 'cutting.start');
-  const canPauseCutting = hasClientPermission(userRole, permissions, 'cutting.pause');
-  const canResumeCutting = hasClientPermission(userRole, permissions, 'cutting.resume');
+  const canAssignCutting =
+    hasClientPermission(userRole, permissions, 'cutting.assign') && canApproveCurrentStage;
+  const canStartCutting =
+    hasClientPermission(userRole, permissions, 'cutting.start') && canApproveCurrentStage;
+  const canPauseCutting =
+    hasClientPermission(userRole, permissions, 'cutting.pause') && canApproveCurrentStage;
+  const canResumeCutting =
+    hasClientPermission(userRole, permissions, 'cutting.resume') && canApproveCurrentStage;
   const canCompleteCutting =
     hasClientPermission(userRole, permissions, 'cutting.complete') && canApproveCurrentStage;
-  const canSaveModal = canEditOrder || canUploadImages;
+  const canEditDetailsSection = canEditOrder || canEditBookingMeta;
+  const canSaveModal = canEditOrder || canUploadImages || canEditBookingMeta;
+  const jumpableStages =
+    canSkipStagePerm && canApproveCurrentStage
+      ? effectiveStages.filter((s, idx) => {
+          if (s.id === currentStage?.id) return false;
+          if (isAdmin) return true;
+          if (idx < currentIdx) {
+            return (
+              canReverseStage &&
+              canClientApproveStage(userRole, approvalScopeMode, approvedStageIds, s.id)
+            );
+          }
+          return true;
+        })
+      : [];
   const inCuttingStage = isCuttingStage(currentStage);
   const assignedTable = order.cuttingTableId
     ? cuttingTables.find((t) => t.id === order.cuttingTableId)
@@ -380,24 +403,61 @@ export function OrderDetailModal({
   const handleSave = async () => {
     if (isBusy) return;
 
-    // If caller only has image-upload permission (e.g. Designer preset), send only image fields
+    // If caller lacks full orders.edit, build a strictly scoped patch containing only allowed field groups
     if (!canEditOrder) {
       setModalError('');
+      const scopedPatch = {};
+      if (canEditBookingMeta) {
+        if (!title.trim()) {
+          setModalError('Order title cannot be empty.');
+          return;
+        }
+        if (!dueDate) {
+          setModalError('Delivery date is required.');
+          return;
+        }
+        if (
+          customerPhone.trim() &&
+          normalizeIndianPhoneDigits(customerPhone).length !== 10
+        ) {
+          setModalError('Enter a valid 10-digit party mobile number.');
+          return;
+        }
+        if (title.trim() !== String(order.title || '').trim()) scopedPatch.title = title.trim();
+        if (orderPlacedBy.trim() !== String(order.orderPlacedBy || '').trim())
+          scopedPatch.orderPlacedBy = orderPlacedBy.trim();
+        if (customerPhone.trim() !== String(order.customerPhone || '').trim())
+          scopedPatch.customerPhone = customerPhone.trim();
+        if (designer.trim() !== String(order.designer || '').trim())
+          scopedPatch.designer = designer.trim();
+        if (cuttingMaster.trim() !== String(order.cuttingMaster || '').trim())
+          scopedPatch.cuttingMaster = cuttingMaster.trim();
+        if (partyBookingDate && partyBookingDate !== (order.partyBookingDate || ''))
+          scopedPatch.partyBookingDate = partyBookingDate;
+        if (factoryBookingDate && factoryBookingDate !== (order.factoryBookingDate || ''))
+          scopedPatch.factoryBookingDate = factoryBookingDate;
+        if (dueDate && dueDate !== (order.dueDate || '')) scopedPatch.dueDate = dueDate;
+        if (markUrgent !== (order.priority === 'Urgent')) scopedPatch.markUrgent = markUrgent;
+      }
+
       setSaving(true);
       try {
-        const { cleanNextImages, imagesChanged } = buildSanitizedMediaChanges();
-        if (!imagesChanged) {
+        if (canUploadImages) {
+          const { cleanNextImages, imagesChanged } = buildSanitizedMediaChanges();
+          if (imagesChanged) {
+            scopedPatch.images = cleanNextImages;
+            scopedPatch.designImage = cleanNextImages[0]?.url || null;
+            scopedPatch.designImageName = cleanNextImages[0]?.label || null;
+          }
+        }
+        if (Object.keys(scopedPatch).length === 0) {
           onClose();
           return;
         }
-        await onUpdateOrder(order.id, {
-          images: cleanNextImages,
-          designImage: cleanNextImages[0]?.url || null,
-          designImageName: cleanNextImages[0]?.label || null,
-        });
+        await onUpdateOrder(order.id, scopedPatch);
         onClose();
       } catch (err) {
-        setModalError(extractFirebaseErrorMessage(err, 'Unable to save order images.'));
+        setModalError(extractFirebaseErrorMessage(err, 'Unable to save allowed order updates.'));
       } finally {
         setSaving(false);
       }
@@ -851,7 +911,39 @@ export function OrderDetailModal({
                   </span>
                 )}
               </div>
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                {jumpableStages.length > 0 && onMoveOrderStage && (
+                  <select
+                    className="ui-input ui-input--sm ui-select"
+                    style={{ width: 'auto', minWidth: 165, height: 30, fontSize: 12 }}
+                    aria-label="Jump to production stage"
+                    disabled={isBusy}
+                    value=""
+                    onChange={async (e) => {
+                      const targetId = e.target.value;
+                      if (!targetId) return;
+                      setModalError('');
+                      setSaving(true);
+                      try {
+                        await onMoveOrderStage(order.id, targetId);
+                        setStageId(targetId);
+                      } catch (err) {
+                        setModalError(
+                          extractFirebaseErrorMessage(err, 'Unable to move order to selected stage.')
+                        );
+                      } finally {
+                        setSaving(false);
+                      }
+                    }}
+                  >
+                    <option value="">Jump to stage...</option>
+                    {jumpableStages.map((stg) => (
+                      <option key={stg.id} value={stg.id}>
+                        {stg.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 {currentStageStatus === 'pending' && onMoveOrderStage && canChangeStatusHere && (
                   <Button
                     variant="secondary"
@@ -1016,7 +1108,7 @@ export function OrderDetailModal({
               <span className="ui-field__label" style={{ margin: 0 }}>
                 Order Details
               </span>
-              {canEditOrder && (
+              {canEditDetailsSection && (
                 <Button
                   type="button"
                   variant={editingDetails ? 'primary' : 'secondary'}
@@ -1040,6 +1132,7 @@ export function OrderDetailModal({
 
             {editingDetails ? (
               <div className="od-specs-card" style={{ gap: 12 }}>
+                {canEditOrder && (
                 <div>
                   <label className="od-spec__label" htmlFor="od-edit-bill">Bill No (Optional)</label>
                   <input
@@ -1059,6 +1152,7 @@ export function OrderDetailModal({
                     <span className="ui-field__error" role="alert">{duplicateBillError}</span>
                   )}
                 </div>
+                )}
                 {canEditBookingMeta && (
                   <>
                     <div>

@@ -22,6 +22,7 @@ import {
 import {
   getCuttingStageId,
   hasClientPermission,
+  canClientApproveStage,
   matchesOrderSearch,
   formatDateTime,
 } from '../services/crmRepository';
@@ -46,6 +47,8 @@ export function CuttingTablesView({
   customers = [],
   userRole = 'staff',
   permissions = [],
+  approvalScopeMode = 'assigned_stages',
+  approvedStageIds = [],
   searchQuery = '',
   onSelectOrder,
   onStartCutting,
@@ -54,16 +57,25 @@ export function CuttingTablesView({
   onCompleteCutting,
   onReassignTable,
   onNavigate,
+  canNavigateTo,
 }) {
   const [statusFilter, setStatusFilter] = useState('All');
   const [reassignOrder, setReassignOrder] = useState(null);
   const [busyOrderId, setBusyOrderId] = useState('');
 
-  const canStart = hasClientPermission(userRole, permissions, 'cutting.start');
-  const canPause = hasClientPermission(userRole, permissions, 'cutting.pause');
-  const canResume = hasClientPermission(userRole, permissions, 'cutting.resume');
-  const canComplete = hasClientPermission(userRole, permissions, 'cutting.complete');
-  const canAssign = hasClientPermission(userRole, permissions, 'cutting.assign');
+  const cuttingStageId = getCuttingStageId(stages);
+  const canApproveCutting = canClientApproveStage(
+    userRole,
+    approvalScopeMode,
+    approvedStageIds,
+    cuttingStageId
+  );
+  const canStart = hasClientPermission(userRole, permissions, 'cutting.start') && canApproveCutting;
+  const canPause = hasClientPermission(userRole, permissions, 'cutting.pause') && canApproveCutting;
+  const canResume = hasClientPermission(userRole, permissions, 'cutting.resume') && canApproveCutting;
+  const canComplete = hasClientPermission(userRole, permissions, 'cutting.complete') && canApproveCutting;
+  const canAssign = hasClientPermission(userRole, permissions, 'cutting.assign') && canApproveCutting;
+  const canOpenCollectionLine = canNavigateTo ? canNavigateTo('collection-line') : Boolean(onNavigate);
 
   const runTableAction = async (orderId, fn, ...args) => {
     if (!fn || busyOrderId) return;
@@ -76,7 +88,6 @@ export function CuttingTablesView({
   };
 
   const activeTables = cuttingTables.filter((t) => t.isActive);
-  const cuttingStageId = getCuttingStageId(stages);
   const collectionLineCount = orders.filter(
     (o) => o.stageId === cuttingStageId && !o.cuttingTableId
   ).length;
@@ -127,7 +138,7 @@ export function CuttingTablesView({
             Live table allocation and cutting progress across the factory floor.
           </p>
         </div>
-        {onNavigate && (
+        {onNavigate && canOpenCollectionLine && (
           <Button
             variant={collectionLineCount > 0 ? 'primary' : 'secondary'}
             size="md"
@@ -362,7 +373,7 @@ export function CuttingTablesView({
                         ? `${collectionLineCount} ${collectionLineCount === 1 ? 'order' : 'orders'} waiting in Collection Line.`
                         : 'No active order assigned.'}
                     </div>
-                    {isAvailable && collectionLineCount > 0 && onNavigate && (
+                    {isAvailable && collectionLineCount > 0 && onNavigate && canOpenCollectionLine && (
                       <Button
                         variant="secondary"
                         size="sm"

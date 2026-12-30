@@ -201,4 +201,159 @@ describe('Designer Stage Authority, Department Templates & Approval Logs', () =>
     assert.equal(docData.approvalScopeMode, 'assigned_stages');
     assert.deepEqual(docData.approvedStageIds, ['stg-order-paper']);
   });
+
+  it('enforces exact restrictions across ALL departments: Cutting stage lock, Booking-only edits, Urgent lock, View-only, Billing dispatch, and Production bounds', async () => {
+    await signInAsAdmin();
+
+    // 1. Create order + staff accounts across departments
+    const orderRes = await callFn('createOrder', {
+      customerMode: 'existing',
+      customerId: 'cust-1',
+      productTypes: ['T-shirt'],
+      dueDate: futureDate(6),
+      markUrgent: true,
+      sizeGrid: { half: { 40: 10 }, full: {} },
+    });
+    const orderId = orderRes.orderId;
+
+    const cuttingStaff = await callFn('createStaffAccount', {
+      name: 'Karan Cutter',
+      email: 'karan.cutting@athelitpro.test',
+      password: 'Password123!',
+      authRole: 'staff',
+      role: 'Cutting Master',
+      department: 'Cutting',
+      shift: 'Morning (08:00 - 17:00)',
+    });
+
+    const accountsStaff = await callFn('createStaffAccount', {
+      name: 'Neha Accounts',
+      email: 'neha.accounts@athelitpro.test',
+      password: 'Password123!',
+      authRole: 'staff',
+      role: 'Accounts Executive',
+      department: 'Accounts',
+      shift: 'General (09:00 - 18:00)',
+    });
+
+    const bookingOnlyStaff = await callFn('createStaffAccount', {
+      name: 'Vikram Coordinator',
+      email: 'vikram.booking@athelitpro.test',
+      password: 'Password123!',
+      authRole: 'staff',
+      role: 'Operations Coordinator',
+      department: 'Management',
+      shift: 'General (09:00 - 18:00)',
+      modules: ['overview', 'orders', 'production'],
+      permissions: ['orders.view', 'orders.edit_booking', 'production.view', 'production.skip_stages', 'production.reverse'],
+      approvalScopeMode: 'all',
+      approvedStageIds: [],
+    });
+
+    const notesOnlyStaff = await callFn('createStaffAccount', {
+      name: 'Pooja Order',
+      email: 'pooja.order@athelitpro.test',
+      password: 'Password123!',
+      authRole: 'staff',
+      role: 'Order Coordinator',
+      department: 'Order',
+      shift: 'General (09:00 - 18:00)',
+      modules: ['overview', 'orders', 'production'],
+      permissions: ['orders.view', 'orders.edit', 'production.view', 'production.advance'],
+      approvalScopeMode: 'assigned_stages',
+      approvedStageIds: ['stg-order-paper'],
+    });
+
+    const prodStaff = await callFn('createStaffAccount', {
+      name: 'Suresh Prod',
+      email: 'suresh.prod@athelitpro.test',
+      password: 'Password123!',
+      authRole: 'staff',
+      role: 'Production Lead',
+      department: 'Production',
+      shift: 'General (09:00 - 18:00)',
+    });
+
+    const billingStaff = await callFn('createStaffAccount', {
+      name: 'Anita Billing',
+      email: 'anita.billing@athelitpro.test',
+      password: 'Password123!',
+      authRole: 'staff',
+      role: 'Billing Executive',
+      department: 'Billing',
+      shift: 'General (09:00 - 18:00)',
+    });
+
+    // Accounts (view-only) blocked from every mutation
+    await signInAsUid(accountsStaff.uid);
+    await assertHttpsError(callFn('moveOrderStage', { orderId, targetStageId: 'stg-cutting' }), 'permission-denied');
+    await assertHttpsError(callFn('updateOrder', { orderId, patch: { internalNotes: 'no' } }), 'permission-denied');
+    await assertHttpsError(callFn('assignCuttingTable', { orderId, tableId: 'tbl-01' }), 'permission-denied');
+    await assertHttpsError(callFn('deleteOrder', { orderId }), 'permission-denied');
+
+    // Order staff (orders.edit, NO orders.edit_booking) CANNOT clear markUrgent on an Urgent order
+    await signInAsUid(notesOnlyStaff.uid);
+    await assertHttpsError(
+      callFn('updateOrder', { orderId, patch: { markUrgent: false } }),
+      'permission-denied'
+    );
+    await callFn('updateOrder', { orderId, patch: { internalNotes: 'Checked specs' } });
+    // Order staff approves Order Paper -> Cutting
+    await callFn('moveOrderStage', { orderId, targetStageId: 'stg-cutting' });
+    // Now in Cutting, Order staff is blocked
+    await assertHttpsError(callFn('moveOrderStage', { orderId, targetStageId: 'stg-designing' }), 'permission-denied');
+
+    // Admin removes Cutting stage from Karan even though cutting.* permissions remain ON
+    await signInAsAdmin();
+    await callFn('updateStaffAccount', {
+      staffId: cuttingStaff.staffId,
+      patch: { approvalScopeMode: 'assigned_stages', approvedStageIds: [] },
+    });
+    await signInAsUid(cuttingStaff.uid);
+    await assertHttpsError(callFn('assignCuttingTable', { orderId, tableId: 'tbl-01' }), 'permission-denied');
+
+    // Admin restores Cutting stage -> Karan can assign, start, pause, resume, complete!
+    await signInAsAdmin();
+    await callFn('updateStaffAccount', {
+      staffId: cuttingStaff.staffId,
+      patch: { approvalScopeMode: 'assigned_stages', approvedStageIds: ['stg-cutting'] },
+    });
+    await signInAsUid(cuttingStaff.uid);
+    await callFn('assignCuttingTable', { orderId, tableId: 'tbl-01' });
+    await callFn('startCutting', { orderId });
+    await callFn('pauseCutting', { orderId });
+    await callFn('resumeCutting', { orderId });
+    await callFn('completeCutting', { orderId }); // moves to Designing
+
+    // Booking-only staff (NO orders.edit) CAN edit dueDate & markUrgent, CANNOT edit internalNotes or deleteOrder
+    await signInAsUid(bookingOnlyStaff.uid);
+    await callFn('updateOrder', { orderId, patch: { dueDate: futureDate(12), markUrgent: false } });
+    await assertHttpsError(
+      callFn('updateOrder', { orderId, patch: { internalNotes: 'nope' } }),
+      'permission-denied'
+    );
+    await assertHttpsError(callFn('deleteOrder', { orderId }), 'permission-denied');
+
+    // Skip forward Designing -> Fuzing (Production domain)
+    await callFn('moveOrderStage', { orderId, targetStageId: 'stg-fuzing' });
+
+    // Production staff advances through Fuzing..Packaging -> Ready For Despatch; blocked at Ready For Despatch
+    await signInAsUid(prodStaff.uid);
+    await callFn('moveOrderStage', { orderId, targetStageId: 'stg-shorting' });
+    await callFn('moveOrderStage', { orderId, targetStageId: 'stg-on-machine' });
+    await callFn('moveOrderStage', { orderId, targetStageId: 'stg-finishing' });
+    await callFn('moveOrderStage', { orderId, targetStageId: 'stg-iron' });
+    await callFn('moveOrderStage', { orderId, targetStageId: 'stg-packaging' });
+    await callFn('moveOrderStage', { orderId, targetStageId: 'stg-ready-for-despatch' });
+    await assertHttpsError(
+      callFn('moveOrderStage', { orderId, targetStageId: 'stg-despatch' }),
+      'permission-denied'
+    );
+
+    // Billing staff moves Ready For Despatch -> Despatch & marks dispatched!
+    await signInAsUid(billingStaff.uid);
+    await callFn('moveOrderStage', { orderId, targetStageId: 'stg-despatch' });
+    await callFn('markOrderDispatched', { orderId });
+    assert.equal((await adminDb.collection('archivedOrders').doc(orderId).get()).exists, true);
+  });
 });

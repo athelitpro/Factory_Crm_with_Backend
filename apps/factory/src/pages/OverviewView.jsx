@@ -60,10 +60,13 @@ export function OverviewView({
   activityLog = [],
   onSelectOrder,
   onNavigate,
+  canNavigateTo,
   onNewOrder,
   searchQuery,
 }) {
   const isAdmin = user?.role === 'admin';
+  const canOpenProduction = canNavigateTo ? canNavigateTo('production') : true;
+  const canOpenOrders = canNavigateTo ? canNavigateTo('orders') : true;
   const firstName = (user?.name || 'Team').split(' ')[0];
   const lastStageId = stages[stages.length - 1]?.id;
   const firstStageId = stages[0]?.id;
@@ -119,6 +122,7 @@ export function OverviewView({
       </div>
 
       {/* Dark Navy/Black Hero Action Banner */}
+      {(onNewOrder || canOpenProduction) && (
       <button
         type="button"
         className="cmd-hero-banner"
@@ -143,6 +147,7 @@ export function OverviewView({
           <ArrowRight size={17} />
         </span>
       </button>
+      )}
 
       {/* 6-Card Compact KPI Strip */}
       <div className="kpi-grid-6">
@@ -213,10 +218,12 @@ export function OverviewView({
       <div>
         <div className="ov-section-head">
           <span className="ov-section-label">Production Flow</span>
-          <button type="button" className="ov-section-link" onClick={() => onNavigate('production')}>
-            <span>Production Board</span>
-            <ArrowRight size={13} />
-          </button>
+          {canOpenProduction && (
+            <button type="button" className="ov-section-link" onClick={() => onNavigate('production')}>
+              <span>Production Board</span>
+              <ArrowRight size={13} />
+            </button>
+          )}
         </div>
 
         <div className="ov-flow-card ov-flow-card--expanded">
@@ -228,7 +235,10 @@ export function OverviewView({
                 className={`ov-flow-stage-card ${
                   stage.count > 0 ? 'ov-flow-stage-card--active' : ''
                 }`}
-                onClick={() => onNavigate('production')}
+                style={!canOpenProduction ? { cursor: 'default' } : undefined}
+                onClick={() => {
+                  if (canOpenProduction) onNavigate('production');
+                }}
               >
                 <div className="ov-flow-stage-card__top">
                   <span className="flow-node__num">{idx + 1}</span>
@@ -267,10 +277,12 @@ export function OverviewView({
         <div>
           <div className="ov-section-head">
             <span className="ov-section-label">Attention · {attentionOrders.length}</span>
-            <button type="button" className="ov-section-link" onClick={() => onNavigate('orders')}>
-              <span>All orders</span>
-              <ArrowRight size={13} />
-            </button>
+            {canOpenOrders && (
+              <button type="button" className="ov-section-link" onClick={() => onNavigate('orders')}>
+                <span>All orders</span>
+                <ArrowRight size={13} />
+              </button>
+            )}
           </div>
           <div className="ov-card">
             {attentionOrders.length === 0 ? (
@@ -316,10 +328,12 @@ export function OverviewView({
         <div>
           <div className="ov-section-head">
             <span className="ov-section-label">Active Floor Progress</span>
-            <button type="button" className="ov-section-link" onClick={() => onNavigate('production')}>
-              <span>Floor board</span>
-              <ArrowRight size={13} />
-            </button>
+            {canOpenProduction && (
+              <button type="button" className="ov-section-link" onClick={() => onNavigate('production')}>
+                <span>Floor board</span>
+                <ArrowRight size={13} />
+              </button>
+            )}
           </div>
           <div className="ov-card">
             {activeOrders.length === 0 ? (

@@ -846,17 +846,19 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
 
   const IMAGE_ONLY_KEYS = new Set(['images', 'designImage', 'designImageName', 'orderSheetPhotos']);
   const STAGE_ONLY_KEYS = new Set(['stageId', 'currentStageStatus', 'overrideReason']);
+  const BOOKING_KEYS = new Set(STAFF_FORBIDDEN_PATCH_KEYS);
   const patchKeys = Object.keys(patch);
-  const hasNonImageOrStageKeys = patchKeys.some(
-    (k) => !IMAGE_ONLY_KEYS.has(k) && !STAGE_ONLY_KEYS.has(k)
+  const hasDetailEditKeys = patchKeys.some(
+    (k) => !IMAGE_ONLY_KEYS.has(k) && !STAGE_ONLY_KEYS.has(k) && !BOOKING_KEYS.has(k)
   );
   const hasImageKeys = patchKeys.some((k) => IMAGE_ONLY_KEYS.has(k));
+  const hasBookingKeys = patchKeys.some((k) => BOOKING_KEYS.has(k));
 
   let previousOrderSnapshot = null;
 
   await db.runTransaction(async (tx) => {
     const actor = await resolveStaffActor(tx, db, caller);
-    if (hasNonImageOrStageKeys) {
+    if (hasDetailEditKeys) {
       assertStaffPermission(actor, 'orders.edit');
     }
     if (hasImageKeys && !actorHasPermission(actor, 'orders.edit')) {
@@ -864,6 +866,12 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
     }
     if (patch.documents !== undefined && !actorHasPermission(actor, 'orders.edit')) {
       assertStaffPermission(actor, 'orders.edit');
+    }
+    if (hasBookingKeys && !canEditBookingMeta(actor) && !actorHasPermission(actor, 'orders.edit')) {
+      throw new HttpsError(
+        'permission-denied',
+        'You do not have the "orders.edit_booking" permission required to modify booking details.'
+      );
     }
     const orderRef = db.collection('orders').doc(orderId);
     const [orderSnap, stages] = await Promise.all([
@@ -911,10 +919,10 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
         if (restrictedKey === 'assignedStaffId') continue;
         if (patch[restrictedKey] === undefined) continue;
         if (restrictedKey === 'markUrgent') {
-          if (Boolean(patch.markUrgent)) {
+          if (Boolean(patch.markUrgent) !== (existing.priority === 'Urgent')) {
             throw new HttpsError(
               'permission-denied',
-              'Only admins can change order urgency/priority settings.'
+              'Only admins or staff with orders.edit_booking permission can change order urgency/priority settings.'
             );
           }
           continue;
