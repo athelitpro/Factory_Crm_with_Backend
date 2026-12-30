@@ -38,6 +38,7 @@ import {
   subscribeArchivedOrders,
   subscribeFactoryAuth,
   subscribeFactoryWorkspace,
+  subscribeOwnApprovals,
   subscribeOwnStaffProfile,
 } from './services/firebaseRepository';
 import { LoginPage } from './pages/LoginPage';
@@ -111,8 +112,10 @@ export function App() {
   const [factorySettings, setFactorySettings] = useState(DEFAULT_FACTORY_SETTINGS);
   const [activityLog, setActivityLog] = useState([]);
 
-  // Audit logs (admin-only, paginated)
+  // Audit logs (admin-only, paginated) & Stage Approvals
   const [auditLogs, setAuditLogs] = useState([]);
+  const [stageApprovals, setStageApprovals] = useState([]);
+  const [ownApprovals, setOwnApprovals] = useState([]);
   const [hasMoreAuditLogs, setHasMoreAuditLogs] = useState(false);
   const [loadingMoreAudit, setLoadingMoreAudit] = useState(false);
 
@@ -141,6 +144,8 @@ export function App() {
     setFactorySettings(DEFAULT_FACTORY_SETTINGS);
     setActivityLog([]);
     setAuditLogs([]);
+    setStageApprovals([]);
+    setOwnApprovals([]);
     setHasMoreAuditLogs(false);
     setArchivedOrders([]);
     setWorkspaceError('');
@@ -202,6 +207,19 @@ export function App() {
     return () => unsub();
   }, [user?.role, user?.staffId]);
 
+  // Real-time own approvals subscription for Staff ("My Approvals" in Settings)
+  useEffect(() => {
+    if (user?.role !== 'staff' || !user?.staffId) {
+      setOwnApprovals([]);
+      return undefined;
+    }
+    const unsub = subscribeOwnApprovals(user.staffId, {
+      onData: setOwnApprovals,
+      onError: () => {},
+    });
+    return () => unsub();
+  }, [user?.role, user?.staffId]);
+
   // Role-aware Firestore real-time listeners
   useEffect(() => {
     if (!user?.role) return undefined;
@@ -221,6 +239,7 @@ export function App() {
       onCustomers: setCustomers,
       onStaffList: setStaffList,
       onCustomerMessages: setCustomerMessages,
+      onStageApprovals: setStageApprovals,
       onAuditLogs: (latestPage, hasMore) => {
         if (loadedExtraAuditRef.current) {
           setAuditLogs((prev) => mergeAuditPages(latestPage, prev));
@@ -472,6 +491,11 @@ export function App() {
     return factoryApi.updateStaffDepartments(STAFF_DEPARTMENTS);
   };
 
+  const handleUpdateDepartmentTemplate = async (payload) => {
+    setActionError('');
+    return factoryApi.updateDepartmentTemplate(payload);
+  };
+
   const handleUpdateOwnProfile = async (payload) => {
     setActionError('');
     const { currentPassword, ...profilePayload } = payload || {};
@@ -557,6 +581,8 @@ export function App() {
           ...user,
           modules: STAFF_MODULES.map((m) => m.id),
           permissions: STAFF_PERMISSIONS.map((p) => p.id),
+          approvalScopeMode: 'all',
+          approvedStageIds: [],
         }
       : {
           ...user,
@@ -566,7 +592,22 @@ export function App() {
           permissions: Array.isArray(staffProfile?.permissions)
             ? staffProfile.permissions
             : DEFAULT_STAFF_PERMISSIONS,
+          approvalScopeMode:
+            staffProfile?.approvalScopeMode === 'all' ||
+            staffProfile?.approvalScopeMode === 'assigned_stages'
+              ? staffProfile.approvalScopeMode
+              : Array.isArray(staffProfile?.approvedStageIds)
+              ? 'assigned_stages'
+              : 'all',
+          approvedStageIds: Array.isArray(staffProfile?.approvedStageIds)
+            ? staffProfile.approvedStageIds
+            : [],
         };
+
+  const myApprovals =
+    effectiveUser.role === 'admin'
+      ? stageApprovals.filter((a) => a.actorStaffId === effectiveUser.staffId)
+      : ownApprovals;
 
   const hasModule = (modId) =>
     effectiveUser.role === 'admin' || effectiveUser.modules.includes(modId);
@@ -845,14 +886,19 @@ export function App() {
             <StaffView
               staffList={staffList}
               staffDepartments={staffDepartments}
+              departmentTemplates={factorySettings?.departmentTemplates || {}}
+              stageApprovals={stageApprovals}
+              auditLogs={auditLogs}
               currentUser={effectiveUser}
               orders={orders}
               stages={stages}
               searchQuery={searchQuery}
               onAddStaff={handleAddStaff}
               onUpdateStaff={handleUpdateStaff}
+              onUpdateDepartmentTemplate={handleUpdateDepartmentTemplate}
               onResendPasswordReset={handleResendStaffReset}
               onSelectOrder={(o) => setSelectedOrderId(o.id)}
+              onSelectOrderById={handleSelectOrderById}
             />
           )}
 
@@ -890,11 +936,13 @@ export function App() {
               staffDepartments={staffDepartments}
               cuttingTables={cuttingTables}
               auditLogs={auditLogs}
+              myApprovals={myApprovals}
               staffList={staffList}
               globalSearchQuery={searchQuery}
               hasMoreAuditLogs={hasMoreAuditLogs}
               loadingMoreAudit={loadingMoreAudit}
               onLoadMoreAuditLogs={handleLoadMoreAuditLogs}
+              onSelectOrderById={handleSelectOrderById}
               onUpdateAccountProfile={handleUpdateOwnProfile}
               onUpdateFactorySettings={handleUpdateFactorySettings}
               onUpdateSizes={handleUpdateSizes}
@@ -915,6 +963,8 @@ export function App() {
             orders={orders}
             userRole={effectiveUser.role}
             permissions={effectiveUser.permissions}
+            approvalScopeMode={effectiveUser.approvalScopeMode}
+            approvedStageIds={effectiveUser.approvedStageIds}
             onClose={() => setSelectedOrderId(null)}
             onUpdateOrder={handleUpdateOrder}
             onMoveOrderStage={handleMoveOrderStage}

@@ -4,8 +4,18 @@ import { getApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { assertStaffPermission, requireRole, resolveStaffActor } from '../lib/auth.js';
-import { writeAuditAndActivity } from '../lib/audit.js';
+import {
+  actorCanApproveStage,
+  actorHasPermission,
+  assertCanApproveStage,
+  assertStaffPermission,
+  canEditBookingMeta,
+  canSkipStages,
+  canUpdateStageStatus,
+  requireRole,
+  resolveStaffActor,
+} from '../lib/auth.js';
+import { writeAuditAndActivity, writeStageApproval } from '../lib/audit.js';
 import {
   collectRemovedStoragePaths,
   deleteStoragePathsBestEffort,
@@ -834,11 +844,27 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
   const nowDate = new Date();
   const now = nowDate.toISOString();
 
+  const IMAGE_ONLY_KEYS = new Set(['images', 'designImage', 'designImageName', 'orderSheetPhotos']);
+  const STAGE_ONLY_KEYS = new Set(['stageId', 'currentStageStatus', 'overrideReason']);
+  const patchKeys = Object.keys(patch);
+  const hasNonImageOrStageKeys = patchKeys.some(
+    (k) => !IMAGE_ONLY_KEYS.has(k) && !STAGE_ONLY_KEYS.has(k)
+  );
+  const hasImageKeys = patchKeys.some((k) => IMAGE_ONLY_KEYS.has(k));
+
   let previousOrderSnapshot = null;
 
   await db.runTransaction(async (tx) => {
     const actor = await resolveStaffActor(tx, db, caller);
-    assertStaffPermission(actor, 'orders.edit');
+    if (hasNonImageOrStageKeys) {
+      assertStaffPermission(actor, 'orders.edit');
+    }
+    if (hasImageKeys && !actorHasPermission(actor, 'orders.edit')) {
+      assertStaffPermission(actor, 'orders.media_upload');
+    }
+    if (patch.documents !== undefined && !actorHasPermission(actor, 'orders.edit')) {
+      assertStaffPermission(actor, 'orders.edit');
+    }
     const orderRef = db.collection('orders').doc(orderId);
     const [orderSnap, stages] = await Promise.all([
       tx.get(orderRef),
@@ -866,10 +892,10 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
         maxLength: 80,
       });
       if (nextAssignedStaffId && nextAssignedStaffId !== (existing.assignedStaffId || '')) {
-        if (!actor.isAdmin && !actor.permissions.includes('production.override')) {
+        if (!canEditBookingMeta(actor)) {
           throw new HttpsError(
             'permission-denied',
-            'Only admins or staff with production.override permission can change assigned staff.'
+            'Only admins or staff with orders.edit_booking permission can change assigned staff.'
           );
         }
         const staffSnap = await tx.get(db.collection('staff').doc(nextAssignedStaffId));
@@ -880,7 +906,7 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
     }
 
     // Enforce staff write restrictions for other admin-only booking fields
-    if (!actor.isAdmin && !actor.permissions.includes('production.override')) {
+    if (!canEditBookingMeta(actor)) {
       for (const restrictedKey of STAFF_FORBIDDEN_PATCH_KEYS) {
         if (restrictedKey === 'assignedStaffId') continue;
         if (patch[restrictedKey] === undefined) continue;
@@ -1089,6 +1115,8 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
         : '';
 
     let stageChanged = false;
+    let stageStatusChangedOnly = false;
+    let stageMoveAction = null;
     let prevStage = null;
     let nextStage = null;
     if (patch.stageId !== undefined) {
@@ -1108,15 +1136,22 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
         };
         if (nextStage.orderIndex < prevStage.orderIndex) {
           assertStaffPermission(actor, 'production.reverse');
+          assertCanApproveStage(actor, prevStage.id, prevStage.name);
+          assertCanApproveStage(actor, nextStage.id, nextStage.name);
+          stageMoveAction = 'reversed';
         } else if (nextStage.orderIndex > prevStage.orderIndex + 1) {
-          if (!actor.isAdmin && !actor.permissions.includes('production.override')) {
+          if (!canSkipStages(actor)) {
             throw new HttpsError(
               'failed-precondition',
-              `Cannot skip stages from "${prevStage.name}" to "${nextStage.name}" without production.override permission.`
+              `Cannot skip stages from "${prevStage.name}" to "${nextStage.name}" without production.skip_stages permission.`
             );
           }
+          assertCanApproveStage(actor, prevStage.id, prevStage.name);
+          stageMoveAction = 'approved_and_moved';
         } else {
           assertStaffPermission(actor, 'production.advance');
+          assertCanApproveStage(actor, prevStage.id, prevStage.name);
+          stageMoveAction = 'approved_and_moved';
         }
         updates.stageId = nextStage.id;
         updates.currentStageStatus =
@@ -1127,7 +1162,7 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
                 'patch.currentStageStatus'
               )
             : STAGE_STATUSES.PENDING;
-        updates.stageHistory = appendStageCompletion(existing.stageHistory, prevStage, now);
+        updates.stageHistory = appendStageCompletion(existing.stageHistory, prevStage, now, actor);
 
         const enteringCutting = isCuttingStage(nextStage);
         const leavingCutting = isCuttingStage(prevStage);
@@ -1148,11 +1183,27 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
       }
     }
     if (!stageChanged && patch.currentStageStatus !== undefined) {
-      updates.currentStageStatus = requireEnum(
+      const nextStatusVal = requireEnum(
         patch.currentStageStatus,
         Object.values(STAGE_STATUSES),
         'patch.currentStageStatus'
       );
+      if (nextStatusVal !== (existing.currentStageStatus || STAGE_STATUSES.PENDING)) {
+        const curStage = orderStages.find((s) => s.id === existing.stageId) || {
+          id: existing.stageId,
+          name: existing.stageId,
+        };
+        if (!canUpdateStageStatus(actor)) {
+          throw new HttpsError(
+            'permission-denied',
+            'You do not have permission to update stage status.'
+          );
+        }
+        assertCanApproveStage(actor, curStage.id, curStage.name);
+        stageStatusChangedOnly = true;
+        prevStage = curStage;
+      }
+      updates.currentStageStatus = nextStatusVal;
     }
 
     // Enforce daily capacity and prepare atomic dailyBookingUsage updates when qty or date changes
@@ -1246,6 +1297,32 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
         },
         { merge: true }
       );
+    }
+
+    if (stageChanged && prevStage && nextStage) {
+      writeStageApproval(tx, db, {
+        actor,
+        order: existing,
+        stageId: prevStage.id,
+        stageName: prevStage.name,
+        nextStageId: nextStage.id,
+        nextStageName: nextStage.name,
+        action: stageMoveAction || 'approved_and_moved',
+        timestamp: now,
+        note: overrideReason,
+      });
+    } else if (stageStatusChangedOnly && prevStage) {
+      writeStageApproval(tx, db, {
+        actor,
+        order: existing,
+        stageId: prevStage.id,
+        stageName: prevStage.name,
+        action:
+          updates.currentStageStatus === STAGE_STATUSES.COMPLETED
+            ? 'marked_completed'
+            : 'marked_in_progress',
+        timestamp: now,
+      });
     }
 
     if (qtyChanged) {
@@ -1392,14 +1469,24 @@ export const moveOrderStage = createCallable('moveOrderStage', async (request) =
       const noteChanged = hasExplicitNote && explicitNote !== existing.customerNote;
 
       if (statusChanged) {
-        assertStaffPermission(actor, 'production.advance');
-      }
-      if (noteChanged && !actor.isAdmin) {
-        const perms = Array.isArray(actor.permissions) ? actor.permissions : [];
-        if (!perms.includes('orders.edit') && !perms.includes('production.advance')) {
+        if (!canUpdateStageStatus(actor)) {
           throw new HttpsError(
             'permission-denied',
-            'You do not have "orders.edit" or "production.advance" permission to update customer notes.'
+            'You do not have permission to update stage status.'
+          );
+        }
+        assertCanApproveStage(actor, targetStage.id, targetStage.name);
+      }
+      if (noteChanged && !actor.isAdmin) {
+        const canEditNotes =
+          actorHasPermission(actor, 'orders.edit') ||
+          ((actorHasPermission(actor, 'production.advance') ||
+            actorHasPermission(actor, 'production.stage_status')) &&
+            actorCanApproveStage(actor, targetStage.id));
+        if (!canEditNotes) {
+          throw new HttpsError(
+            'permission-denied',
+            'You do not have permission to update customer notes for this stage.'
           );
         }
       }
@@ -1417,6 +1504,18 @@ export const moveOrderStage = createCallable('moveOrderStage', async (request) =
           buildCustomerOrderProjection(updatedOrder, 'active', null)
         );
         if (statusChanged) {
+          writeStageApproval(tx, db, {
+            actor,
+            order: existing,
+            stageId: targetStage.id,
+            stageName: targetStage.name,
+            action:
+              targetStageStatus === STAGE_STATUSES.COMPLETED
+                ? 'marked_completed'
+                : 'marked_in_progress',
+            timestamp: now,
+            note: explicitNote || '',
+          });
           writeAuditAndActivity(tx, db, {
             actor,
             timestamp: now,
@@ -1449,17 +1548,23 @@ export const moveOrderStage = createCallable('moveOrderStage', async (request) =
     };
     const prevStatus = existing.currentStageStatus || STAGE_STATUSES.PENDING;
 
+    let stageMoveAction = 'approved_and_moved';
     if (targetStage.orderIndex < prevStage.orderIndex) {
       assertStaffPermission(actor, 'production.reverse');
+      assertCanApproveStage(actor, prevStage.id, prevStage.name);
+      assertCanApproveStage(actor, targetStage.id, targetStage.name);
+      stageMoveAction = 'reversed';
     } else if (targetStage.orderIndex > prevStage.orderIndex + 1) {
-      if (!actor.isAdmin && !actor.permissions.includes('production.override')) {
+      if (!canSkipStages(actor)) {
         throw new HttpsError(
           'failed-precondition',
-          `Cannot skip stages from "${prevStage.name}" to "${targetStage.name}" without production.override permission.`
+          `Cannot skip stages from "${prevStage.name}" to "${targetStage.name}" without production.skip_stages permission.`
         );
       }
+      assertCanApproveStage(actor, prevStage.id, prevStage.name);
     } else {
       assertStaffPermission(actor, 'production.advance');
+      assertCanApproveStage(actor, prevStage.id, prevStage.name);
     }
 
     const enteringCutting = isCuttingStage(targetStage);
@@ -1468,7 +1573,7 @@ export const moveOrderStage = createCallable('moveOrderStage', async (request) =
     const updates = {
       stageId: targetStage.id,
       currentStageStatus: targetStageStatus,
-      stageHistory: appendStageCompletion(existing.stageHistory, prevStage, now),
+      stageHistory: appendStageCompletion(existing.stageHistory, prevStage, now, actor),
       customerNote: hasExplicitNote
         ? explicitNote
         : `Order moved to ${targetStage.name} stage.`,
@@ -1496,6 +1601,18 @@ export const moveOrderStage = createCallable('moveOrderStage', async (request) =
       buildCustomerOrderProjection(updatedOrder, 'active', null)
     );
 
+    writeStageApproval(tx, db, {
+      actor,
+      order: existing,
+      stageId: prevStage.id,
+      stageName: prevStage.name,
+      nextStageId: targetStage.id,
+      nextStageName: targetStage.name,
+      action: stageMoveAction,
+      timestamp: now,
+      note: overrideReason || (hasExplicitNote ? explicitNote : ''),
+    });
+
     const workflowVer = existing.workflowVersion || 1;
     const overrideNote = overrideReason ? ` Reason: ${overrideReason}` : '';
     writeAuditAndActivity(tx, db, {
@@ -1503,8 +1620,8 @@ export const moveOrderStage = createCallable('moveOrderStage', async (request) =
       timestamp: now,
       audit: {
         category: 'Production',
-        actionType: 'stage_updated',
-        actionLabel: 'Production stage updated',
+        actionType: stageMoveAction === 'reversed' ? 'stage_reversed' : 'stage_updated',
+        actionLabel: stageMoveAction === 'reversed' ? 'Production stage moved back' : 'Production stage updated',
         crmSection: 'Production Board',
         partyName: existing.customerName,
         orderNumber: existing.id,
@@ -1687,6 +1804,7 @@ export const markOrderDispatched = createCallable(
         `Order ${orderId} must be in the final "${finalStage.name}" stage before dispatching.`
       );
     }
+    assertCanApproveStage(actor, finalStage.id, finalStage.name);
 
     const [customerSnap, assignedTables] = await Promise.all([
       order.customerId ? tx.get(db.collection('customers').doc(order.customerId)) : Promise.resolve(null),
@@ -1737,7 +1855,7 @@ export const markOrderDispatched = createCallable(
       resolvedDesignImageName = resolvedImages[0]?.label || null;
     }
 
-    const nextStageHistory = appendStageCompletion(order.stageHistory, finalStage, now);
+    const nextStageHistory = appendStageCompletion(order.stageHistory, finalStage, now, actor);
     const resolvedCustomerPhone =
       order.customerPhone || (customerSnap?.exists ? customerSnap.data().phone || '' : '');
 
@@ -1825,6 +1943,17 @@ export const markOrderDispatched = createCallable(
         now
       )
     );
+
+    writeStageApproval(tx, db, {
+      actor,
+      order,
+      stageId: finalStage.id,
+      stageName: finalStage.name,
+      nextStageId: null,
+      nextStageName: 'Dispatched',
+      action: 'dispatched',
+      timestamp: now,
+    });
 
     writeAuditAndActivity(tx, db, {
       actor,

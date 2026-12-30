@@ -83,7 +83,7 @@ function createMockDb(seed = {}) {
 }
 
 describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)', () => {
-  it('exports all 36 expected Firebase Functions (cleanupOrphanedStorageFiles deferred)', () => {
+  it('exports all 37 expected Firebase Functions (cleanupOrphanedStorageFiles deferred)', () => {
     const expected = [
       'healthCheck',
       'claimCustomerAccess',
@@ -119,6 +119,7 @@ describe('AthleitPRO Audit & Regression Unit Suite (Offline / No JRE Required)',
       'updateFactorySettings',
       'updateGarmentSizes',
       'updateStaffDepartments',
+      'updateDepartmentTemplate',
       'sendCustomerMessage',
       'markMessageReviewed',
     ];

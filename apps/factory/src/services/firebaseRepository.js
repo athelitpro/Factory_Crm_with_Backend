@@ -39,6 +39,8 @@ import { DEFAULT_STAGES, GARMENT_SIZES, MEDIA_LIMITS, STAFF_DEPARTMENTS } from '
 import { validateMediaFile } from './crmRepository';
 
 export const AUDIT_LOGS_PAGE_SIZE = 200;
+export const STAGE_APPROVALS_PAGE_SIZE = 300;
+export const OWN_APPROVALS_PAGE_SIZE = 100;
 export const ORDERS_PAGE_SIZE = 500;
 export const CUSTOMERS_PAGE_SIZE = 500;
 export const STAFF_PAGE_SIZE = 200;
@@ -174,6 +176,25 @@ export function subscribeOwnStaffProfile(staffId, onProfile, onError) {
   );
 }
 
+export function subscribeOwnApprovals(staffId, { onData, onError }) {
+  if (!db || !staffId) return () => {};
+  const q = query(
+    collection(db, FIRESTORE_COLLECTIONS.STAGE_APPROVALS),
+    where('actorStaffId', '==', staffId),
+    orderBy('timestamp', 'desc'),
+    limit(OWN_APPROVALS_PAGE_SIZE)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData?.(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    },
+    (err) => {
+      onError?.(extractFirebaseErrorMessage(err, 'Unable to load your approvals.'));
+    }
+  );
+}
+
 export function subscribeFactoryWorkspace(role, handlers) {
   if (!db) return () => {};
 
@@ -190,6 +211,7 @@ export function subscribeFactoryWorkspace(role, handlers) {
           'customers',
           'staffList',
           'auditLogs',
+          'stageApprovals',
           'customerMessages',
         ]
       : ['stages', 'orders', 'cuttingTables', 'activityLog', 'factorySettings'];
@@ -370,6 +392,26 @@ export function subscribeFactoryWorkspace(role, handlers) {
     unsubs.push(
       onSnapshot(
         query(
+          collection(db, FIRESTORE_COLLECTIONS.STAGE_APPROVALS),
+          orderBy('timestamp', 'desc'),
+          limit(STAGE_APPROVALS_PAGE_SIZE)
+        ),
+        (snap) => {
+          handlers.onStageApprovals?.(
+            snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+          );
+          markReady('stageApprovals');
+        },
+        (err) => {
+          handleListenerError('stage approvals', err);
+          markReady('stageApprovals');
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(
           collection(db, FIRESTORE_COLLECTIONS.CUSTOMER_MESSAGES),
           orderBy('createdAt', 'desc'),
           limit(200)
@@ -390,6 +432,7 @@ export function subscribeFactoryWorkspace(role, handlers) {
     handlers.onCustomers?.([]);
     handlers.onStaffList?.([]);
     handlers.onAuditLogs?.([], false);
+    handlers.onStageApprovals?.([]);
     handlers.onCustomerMessages?.([]);
   }
 
@@ -692,6 +735,8 @@ export const factoryApi = {
     callFunction('updateGarmentSizes', { garmentSizes }),
   updateStaffDepartments: (staffDepartments) =>
     callFunction('updateStaffDepartments', { staffDepartments }),
+  updateDepartmentTemplate: (payload) =>
+    callFunction('updateDepartmentTemplate', payload),
 
   markMessageReviewed: (messageId) =>
     callFunction('markMessageReviewed', { messageId }),

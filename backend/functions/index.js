@@ -86,6 +86,7 @@ export {
   updateFactorySettings,
   updateGarmentSizes,
   updateStaffDepartments,
+  updateDepartmentTemplate,
 } from './src/settings/index.js';
 
 // Customer Portal Messages

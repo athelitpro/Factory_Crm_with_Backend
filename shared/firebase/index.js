@@ -28,6 +28,7 @@ export const FIRESTORE_COLLECTIONS = {
   CUTTING_TABLES: 'cuttingTables',
   WORKFLOW_STAGES: 'workflowStages',
   AUDIT_LOGS: 'auditLogs',
+  STAGE_APPROVALS: 'stageApprovals',
   ACTIVITY_LOGS: 'activityLogs',
   CUSTOMER_MESSAGES: 'customerMessages',
   FACTORY_SETTINGS: 'factorySettings',

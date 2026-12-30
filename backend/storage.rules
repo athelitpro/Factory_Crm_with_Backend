@@ -44,6 +44,19 @@ service firebase.storage {
         );
     }
 
+    function canUploadOrderImages() {
+      return canUploadOrderMedia()
+        || (
+          isFactoryUser()
+          && request.auth.token.staffId is string
+          && request.auth.token.staffId != ''
+          && staffDocExists(request.auth.token.staffId)
+          && staffData(request.auth.token.staffId).get('disabled', false) != true
+          && staffData(request.auth.token.staffId).get('permissions', []) is list
+          && 'orders.media_upload' in staffData(request.auth.token.staffId).get('permissions', [])
+        );
+    }
+
     function isValidImage() {
       return request.resource != null
         && request.resource.size <= 5 * 1024 * 1024
@@ -57,11 +70,11 @@ service firebase.storage {
     }
 
     // Order design reference images (PNG, JPEG, WebP; max 5 MB)
-    // Requires existing order and upload permission (Admin or Staff with orders.create/orders.edit).
+    // Requires existing order and upload permission (Admin or Staff with orders.create/orders.edit/orders.media_upload).
     match /orders/{orderId}/images/{imageId} {
       allow read: if isFactoryUser();
       allow create: if orderExists(orderId)
-        && canUploadOrderMedia()
+        && canUploadOrderImages()
         && isValidImage()
         && (isAdmin() || resource == null);
       allow update: if isAdmin() && orderExists(orderId) && isValidImage();

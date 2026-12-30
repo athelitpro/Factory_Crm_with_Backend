@@ -1,5 +1,6 @@
 import { HttpsError } from 'firebase-functions/v2/https';
 import {
+  APPROVAL_SCOPE_MODES,
   DEFAULT_STAFF_MODULES,
   DEFAULT_STAFF_PERMISSIONS,
   STAFF_MODULE_IDS,
@@ -76,12 +77,31 @@ export async function resolveStaffActor(txOrDb, db, caller) {
   }
 
   const isAdmin = caller.role === 'admin';
+  const hasExplicitScope =
+    data.approvalScopeMode !== undefined && APPROVAL_SCOPE_MODES.includes(data.approvalScopeMode);
+  const approvalScopeMode = isAdmin
+    ? 'all'
+    : hasExplicitScope
+    ? data.approvalScopeMode
+    : Array.isArray(data.approvedStageIds)
+    ? 'assigned_stages'
+    : 'all';
+  const approvedStageIds =
+    isAdmin || approvalScopeMode === 'all'
+      ? []
+      : Array.isArray(data.approvedStageIds)
+      ? data.approvedStageIds.filter((s) => typeof s === 'string' && s.trim() !== '')
+      : [];
+
   return {
     staffId: staffSnap.id,
     isAdmin,
     name: data.name || caller.name || caller.email || 'Factory User',
     roleTitle: data.role || (isAdmin ? 'Factory Operations Admin' : 'Factory Staff'),
+    department: data.department || '',
     authRole: caller.role,
+    approvalScopeMode,
+    approvedStageIds,
     modules: isAdmin
       ? [...STAFF_MODULE_IDS]
       : Array.isArray(data.modules)
@@ -108,4 +128,51 @@ export function assertStaffPermission(actor, permission) {
       `You do not have the "${permission}" permission required for this operation.`
     );
   }
+}
+
+export function actorHasPermission(actor, permission) {
+  if (actor?.isAdmin || actor?.authRole === 'admin') return true;
+  const perms = Array.isArray(actor?.permissions) ? actor.permissions : [];
+  return perms.includes(permission);
+}
+
+export function canEditBookingMeta(actor) {
+  return (
+    actorHasPermission(actor, 'orders.edit_booking') ||
+    actorHasPermission(actor, 'production.override')
+  );
+}
+
+export function canSkipStages(actor) {
+  return (
+    actorHasPermission(actor, 'production.skip_stages') ||
+    actorHasPermission(actor, 'production.override')
+  );
+}
+
+export function canUpdateStageStatus(actor) {
+  return (
+    actorHasPermission(actor, 'production.stage_status') ||
+    actorHasPermission(actor, 'production.advance')
+  );
+}
+
+export function actorCanApproveStage(actor, stageId) {
+  if (actor?.isAdmin || actor?.authRole === 'admin') return true;
+  if (actor?.approvalScopeMode === 'all') return true;
+  if (!stageId) return false;
+  const allowed = Array.isArray(actor?.approvedStageIds) ? actor.approvedStageIds : [];
+  return allowed.includes(stageId);
+}
+
+/**
+ * Enforces that a staff actor is authorized to approve / act on a specific workflow stage.
+ */
+export function assertCanApproveStage(actor, stageId, stageName = '') {
+  if (actorCanApproveStage(actor, stageId)) return;
+  const label = stageName ? `"${stageName}"` : `"${stageId}"`;
+  throw new HttpsError(
+    'permission-denied',
+    `You are not authorized to approve or modify the ${label} stage.`
+  );
 }

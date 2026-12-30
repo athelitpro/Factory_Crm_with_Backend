@@ -4,12 +4,20 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { requireRole, resolveStaffActor } from '../lib/auth.js';
 import { writeAuditAndActivity } from '../lib/audit.js';
 import { createCallable } from '../lib/callable.js';
-import { DEFAULT_GARMENT_SIZES, STAFF_DEPARTMENTS } from '../lib/constants.js';
+import {
+  APPROVAL_SCOPE_MODES,
+  DEFAULT_GARMENT_SIZES,
+  STAFF_DEPARTMENTS,
+  STAFF_MODULE_IDS,
+  STAFF_PERMISSION_IDS,
+} from '../lib/constants.js';
+import { loadOrderedStages } from '../lib/stages.js';
 import {
   assertPlainObject,
   optionalBoolean,
   optionalString,
   rejectUnknownKeys,
+  requireEnum,
   requireNonEmptyString,
   requireNumberInRange,
 } from '../lib/validators.js';
@@ -279,3 +287,119 @@ export const updateStaffDepartments = createCallable('updateStaffDepartments', {
 
   return { staffDepartments: normalizedDepts };
 });
+
+export const updateDepartmentTemplate = createCallable(
+  'updateDepartmentTemplate',
+  { maxInstances: 2 },
+  async (request) => {
+    const caller = requireRole(request, ['admin']);
+    const data = assertPlainObject(request.data, 'request');
+    rejectUnknownKeys(
+      data,
+      ['department', 'modules', 'permissions', 'approvalScopeMode', 'approvedStageIds'],
+      'updateDepartmentTemplate'
+    );
+
+    const department = requireNonEmptyString(data.department, 'department', { maxLength: 80 });
+    const approvalScopeMode = requireEnum(
+      data.approvalScopeMode,
+      APPROVAL_SCOPE_MODES,
+      'approvalScopeMode'
+    );
+
+    if (!Array.isArray(data.modules) || !Array.isArray(data.permissions)) {
+      throw new HttpsError('invalid-argument', 'modules and permissions must be arrays.');
+    }
+    const allowedModules = new Set(STAFF_MODULE_IDS);
+    const allowedPerms = new Set(STAFF_PERMISSION_IDS);
+    const cleanModules = [...new Set(data.modules.map((m) => requireNonEmptyString(m, 'module', { maxLength: 64 })))];
+    const cleanPerms = [...new Set(data.permissions.map((p) => requireNonEmptyString(p, 'permission', { maxLength: 64 })))];
+    for (const m of cleanModules) {
+      if (!allowedModules.has(m)) throw new HttpsError('invalid-argument', `Invalid module: ${m}`);
+    }
+    for (const p of cleanPerms) {
+      if (!allowedPerms.has(p)) throw new HttpsError('invalid-argument', `Invalid permission: ${p}`);
+    }
+
+    const db = getFirestore();
+    const now = new Date().toISOString();
+    const orderedStages = await loadOrderedStages(db, db);
+    const validStageIds = new Set(orderedStages.map((s) => s.id));
+
+    let cleanStageIds = [];
+    if (approvalScopeMode === 'assigned_stages') {
+      if (!Array.isArray(data.approvedStageIds)) {
+        throw new HttpsError('invalid-argument', 'approvedStageIds must be an array.');
+      }
+      cleanStageIds = [
+        ...new Set(
+          data.approvedStageIds.map((s) =>
+            requireNonEmptyString(s, 'approvedStageId', { maxLength: 80 })
+          )
+        ),
+      ];
+      for (const sid of cleanStageIds) {
+        if (validStageIds.size > 0 && !validStageIds.has(sid)) {
+          throw new HttpsError('invalid-argument', `Invalid workflow stage ID: ${sid}`);
+        }
+      }
+    }
+
+    const template = {
+      modules: cleanModules,
+      permissions: cleanPerms,
+      approvalScopeMode,
+      approvedStageIds: cleanStageIds,
+      updatedAt: now,
+    };
+
+    await db.runTransaction(async (tx) => {
+      const actor = await resolveStaffActor(tx, db, caller);
+      const settingsRef = db.collection('factorySettings').doc('default');
+      const settingsSnap = await tx.get(settingsRef);
+      const prev = settingsSnap.exists ? settingsSnap.data() : DEFAULT_SETTINGS_BASE;
+      const prevTemplates =
+        prev.departmentTemplates && typeof prev.departmentTemplates === 'object'
+          ? prev.departmentTemplates
+          : {};
+
+      tx.set(
+        settingsRef,
+        {
+          ...DEFAULT_SETTINGS_BASE,
+          ...prev,
+          departmentTemplates: {
+            ...prevTemplates,
+            [department]: template,
+          },
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+
+      writeAuditAndActivity(tx, db, {
+        actor,
+        timestamp: now,
+        audit: {
+          category: 'Settings',
+          actionType: 'department_template_updated',
+          actionLabel: 'Updated department defaults',
+          crmSection: 'Staff',
+          partyName: null,
+          orderNumber: null,
+          affectedRecord: `${department} Department`,
+          previousValue: null,
+          newValue: `modules(${cleanModules.length}) · perms(${cleanPerms.length}) · stages(${approvalScopeMode === 'all' ? 'all' : cleanStageIds.length})`,
+          description: `Updated default permissions and stages for ${department} department.`,
+        },
+        activity: {
+          type: 'settings_updated',
+          message: `Updated ${department} department defaults`,
+          entityId: 'default',
+        },
+      });
+    });
+
+    return { department, template };
+  }
+);

@@ -12,16 +12,19 @@ export async function loadOrderedStages(txOrDb, db) {
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 
-export function appendStageCompletion(stageHistory, stage, completedAt) {
+export function appendStageCompletion(stageHistory, stage, completedAt, actor = null) {
   const prev = Array.isArray(stageHistory) ? stageHistory : [];
   if (!stage) return prev;
-  return [
-    ...prev,
-    {
-      stageId: stage.id,
-      stageName: stage.name,
-      status: 'Completed',
-      completedAt,
-    },
-  ];
+  const entry = {
+    stageId: stage.id,
+    stageName: stage.name,
+    status: 'Completed',
+    completedAt,
+  };
+  if (actor?.staffId) {
+    entry.approvedByStaffId = actor.staffId;
+    entry.approvedByName = actor.name || '';
+    entry.approvedByDepartment = actor.department || '';
+  }
+  return [...prev, entry];
 }

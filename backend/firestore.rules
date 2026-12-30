@@ -114,6 +114,21 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // Stage Approvals (Admin reads all; active Staff reads own approvals only)
+    // All mutations execute via Admin SDK inside callable Cloud Functions.
+    // -------------------------------------------------------------------------
+    match /stageApprovals/{approvalId} {
+      allow read: if isAdmin()
+        || (isStaff()
+          && request.auth.token.staffId is string
+          && request.auth.token.staffId != ''
+          && exists(/databases/$(database)/documents/staff/$(request.auth.token.staffId))
+          && get(/databases/$(database)/documents/staff/$(request.auth.token.staffId)).data.get('disabled', false) == false
+          && resource.data.actorStaffId == request.auth.token.staffId);
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
     // Factory Settings
     // - factorySettings/default: readable by Admin & Staff
     // - factorySettings/counters (and any other doc): readable by Admin only

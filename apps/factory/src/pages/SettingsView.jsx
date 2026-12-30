@@ -16,12 +16,18 @@ import {
   Building2,
   GripVertical,
   Layers,
+  CheckSquare,
 } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import { Badge } from '../components/ui/Badge';
 import { extractFirebaseErrorMessage } from '../../../../shared/firebase';
 import { getTableStatusTone } from '../components/cutting/AssignCuttingTableModal';
+import {
+  formatApprovalActionLabel,
+  formatDateTime,
+  getApprovalActionTone,
+} from '../services/crmRepository';
 import { AuditTrailView } from './AuditTrailView';
 
 function SettingsAccordionCard({
@@ -80,11 +86,13 @@ export function SettingsView({
   staffDepartments = [],
   cuttingTables = [],
   auditLogs = [],
+  myApprovals = [],
   staffList = [],
   globalSearchQuery = '',
   hasMoreAuditLogs = false,
   loadingMoreAudit = false,
   onLoadMoreAuditLogs,
+  onSelectOrderById,
   onUpdateAccountProfile,
   onUpdateFactorySettings,
   onUpdateSizes,
@@ -511,6 +519,84 @@ export function SettingsView({
             )}
           </div>
         </form>
+      </SettingsAccordionCard>
+
+      <SettingsAccordionCard
+        id="my-approvals"
+        icon={CheckSquare}
+        title="My Approvals"
+        summary={
+          myApprovals.length === 0
+            ? 'No stage approvals recorded yet'
+            : `${myApprovals.length} recent ${myApprovals.length === 1 ? 'approval' : 'approvals'} recorded under your account`
+        }
+        badge={myApprovals.length > 0 ? String(myApprovals.length) : undefined}
+        isOpen={openSection === 'my-approvals'}
+        onToggle={() => toggleSection('my-approvals')}
+      >
+        {myApprovals.length === 0 ? (
+          <div style={{ fontSize: 13, color: 'var(--color-ink-muted)', padding: '12px 0' }}>
+            Whenever you approve, move, or complete a production stage, it will appear here automatically.
+          </div>
+        ) : (
+          <div className="ui-table-wrap">
+            <table className="ui-table">
+              <thead>
+                <tr>
+                  <th>Order</th>
+                  <th>Stage Change</th>
+                  <th>Action</th>
+                  <th>Time (IST)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {myApprovals.map((apr) => (
+                  <tr key={apr.id}>
+                    <td>
+                      <button
+                        type="button"
+                        onClick={() => onSelectOrderById?.(apr.orderId)}
+                        style={{
+                          appearance: 'none',
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          font: 'inherit',
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, color: 'var(--color-blue-primary)' }}>
+                          {apr.orderId}
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--color-ink-muted)' }}>
+                          {apr.customerName}
+                        </div>
+                      </button>
+                    </td>
+                    <td>
+                      <span style={{ fontWeight: 600 }}>{apr.stageName}</span>
+                      {apr.nextStageName && (
+                        <span style={{ color: 'var(--color-ink-muted)' }}>
+                          {' '}
+                          → {apr.nextStageName}
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      <Badge tone={getApprovalActionTone(apr.action)}>
+                        {formatApprovalActionLabel(apr.action)}
+                      </Badge>
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                      {formatDateTime(apr.timestamp)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </SettingsAccordionCard>
 
       {isAdmin && (

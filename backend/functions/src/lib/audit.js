@@ -57,3 +57,48 @@ export function writeAuditAndActivity(tx, db, { actor, timestamp, audit, activit
     tx.set(db.collection('activityLogs').doc(activityId), activityDoc);
   }
 }
+
+/**
+ * Queues an append-only `stageApprovals` entry inside the active Firestore transaction `tx`
+ * so Admins and Staff (self-view) can see every stage approval, status change, move, cutting
+ * completion, and dispatch record without scanning all orders.
+ */
+export function writeStageApproval(
+  tx,
+  db,
+  {
+    actor,
+    order,
+    stageId,
+    stageName,
+    nextStageId = null,
+    nextStageName = null,
+    action,
+    timestamp,
+    note = '',
+  }
+) {
+  const ts = timestamp || new Date().toISOString();
+  const { dateKey } = getIstDateParts(ts);
+  const approvalId = makeId('apr');
+
+  tx.set(db.collection('stageApprovals').doc(approvalId), {
+    id: approvalId,
+    orderId: String(order?.id || ''),
+    orderNumber: String(order?.orderNumber || order?.id || ''),
+    customerName: String(order?.customerName || order?.partyName || ''),
+    orderTitle: String(order?.title || ''),
+    stageId: String(stageId || ''),
+    stageName: String(stageName || stageId || ''),
+    nextStageId: nextStageId ? String(nextStageId) : null,
+    nextStageName: nextStageName ? String(nextStageName) : null,
+    action: String(action || 'approved_and_moved'),
+    actorStaffId: String(actor?.staffId || ''),
+    actorName: String(actor?.name || ''),
+    actorRole: String(actor?.roleTitle || ''),
+    actorDepartment: String(actor?.department || ''),
+    note: note ? String(note).slice(0, 500) : '',
+    timestamp: ts,
+    dateKey,
+  });
+}

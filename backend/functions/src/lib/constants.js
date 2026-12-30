@@ -64,11 +64,13 @@ export const CUSTOMER_SEGMENTS = [
 
 export const STAFF_DEPARTMENTS = [
   'Cutting',
-  'Printing & Fusing',
-  'Design & Printing',
-  'Sewing & Finishing',
-  'Packaging & Dispatch',
+  'Billing',
+  'Order',
+  'Designing',
+  'Production',
   'Management',
+  'Accounts',
+  'HRS',
 ];
 
 export const STAFF_SHIFTS = [
@@ -82,6 +84,8 @@ export const STAFF_STATUSES = ['Active', 'On Leave', 'Off Shift'];
 
 export const AUTH_ROLES = ['admin', 'staff'];
 
+export const APPROVAL_SCOPE_MODES = ['assigned_stages', 'all'];
+
 export const STAFF_MODULE_IDS = [
   'overview',
   'orders',
@@ -93,15 +97,27 @@ export const STAFF_MODULE_IDS = [
   'reports',
 ];
 
-export const DEFAULT_STAFF_MODULES = [...STAFF_MODULE_IDS];
+export const DEFAULT_STAFF_MODULES = [
+  'overview',
+  'orders',
+  'production',
+  'collection-line',
+  'cutting-tables',
+  'order-history',
+  'reports',
+];
 
 export const STAFF_PERMISSION_IDS = [
   'orders.view',
   'orders.create',
   'orders.edit',
+  'orders.media_upload',
+  'orders.edit_booking',
   'production.view',
+  'production.stage_status',
   'production.advance',
   'production.reverse',
+  'production.skip_stages',
   'production.override',
   'cutting.view',
   'cutting.assign',
@@ -116,20 +132,155 @@ export const STAFF_PERMISSION_IDS = [
 
 export const DEFAULT_STAFF_PERMISSIONS = [
   'orders.view',
-  'orders.create',
-  'orders.edit',
   'production.view',
-  'production.advance',
   'cutting.view',
-  'cutting.assign',
-  'cutting.start',
-  'cutting.pause',
-  'cutting.resume',
-  'cutting.complete',
   'dispatch.view',
-  'dispatch.complete',
   'reports.view',
 ];
+
+export const DEFAULT_DEPARTMENT_TEMPLATES = {
+  Cutting: {
+    presetId: 'cutting_master',
+    modules: ['overview', 'orders', 'production', 'collection-line', 'cutting-tables', 'reports'],
+    approvalScopeMode: 'assigned_stages',
+    approvedStageIds: ['stg-cutting'],
+    permissions: [
+      'orders.view',
+      'production.view',
+      'production.stage_status',
+      'production.advance',
+      'cutting.view',
+      'cutting.assign',
+      'cutting.start',
+      'cutting.pause',
+      'cutting.resume',
+      'cutting.complete',
+      'reports.view',
+    ],
+  },
+  Billing: {
+    presetId: 'billing_dispatch',
+    modules: ['overview', 'orders', 'production', 'order-history', 'reports'],
+    approvalScopeMode: 'assigned_stages',
+    approvedStageIds: ['stg-ready-for-despatch', 'stg-despatch'],
+    permissions: [
+      'orders.view',
+      'production.view',
+      'production.stage_status',
+      'production.advance',
+      'dispatch.view',
+      'dispatch.complete',
+      'reports.view',
+    ],
+  },
+  Order: {
+    presetId: 'order_taker',
+    modules: ['overview', 'orders', 'new-order', 'production', 'order-history', 'reports'],
+    approvalScopeMode: 'assigned_stages',
+    approvedStageIds: ['stg-order-paper'],
+    permissions: [
+      'orders.view',
+      'orders.create',
+      'orders.edit',
+      'orders.media_upload',
+      'production.view',
+      'production.stage_status',
+      'production.advance',
+      'dispatch.view',
+      'reports.view',
+    ],
+  },
+  Designing: {
+    presetId: 'designer',
+    modules: ['overview', 'orders', 'production', 'collection-line', 'cutting-tables', 'order-history', 'reports'],
+    approvalScopeMode: 'assigned_stages',
+    approvedStageIds: ['stg-designing', 'stg-export', 'stg-printing'],
+    permissions: [
+      'orders.view',
+      'orders.media_upload',
+      'production.view',
+      'production.stage_status',
+      'production.advance',
+      'production.reverse',
+      'cutting.view',
+      'dispatch.view',
+      'reports.view',
+    ],
+  },
+  Production: {
+    presetId: 'production_lead',
+    modules: ['overview', 'orders', 'production', 'collection-line', 'cutting-tables', 'order-history', 'reports'],
+    approvalScopeMode: 'assigned_stages',
+    approvedStageIds: [
+      'stg-fuzing',
+      'stg-shorting',
+      'stg-on-machine',
+      'stg-finishing',
+      'stg-iron',
+      'stg-packaging',
+    ],
+    permissions: [
+      'orders.view',
+      'production.view',
+      'production.stage_status',
+      'production.advance',
+      'production.reverse',
+      'cutting.view',
+      'dispatch.view',
+      'reports.view',
+    ],
+  },
+  Management: {
+    presetId: 'management_lead',
+    modules: [
+      'overview',
+      'orders',
+      'new-order',
+      'production',
+      'collection-line',
+      'cutting-tables',
+      'order-history',
+      'reports',
+    ],
+    approvalScopeMode: 'all',
+    approvedStageIds: [],
+    permissions: [
+      'orders.view',
+      'orders.create',
+      'orders.edit',
+      'orders.media_upload',
+      'orders.edit_booking',
+      'production.view',
+      'production.stage_status',
+      'production.advance',
+      'production.reverse',
+      'production.skip_stages',
+      'cutting.view',
+      'cutting.assign',
+      'cutting.start',
+      'cutting.pause',
+      'cutting.resume',
+      'cutting.complete',
+      'dispatch.view',
+      'dispatch.complete',
+      'reports.view',
+    ],
+  },
+  Accounts: {
+    presetId: 'viewer',
+    modules: ['overview', 'orders', 'production', 'order-history', 'reports'],
+    approvalScopeMode: 'assigned_stages',
+    approvedStageIds: [],
+    permissions: ['orders.view', 'production.view', 'dispatch.view', 'reports.view'],
+  },
+  HRS: {
+    presetId: 'viewer',
+    modules: ['overview', 'orders', 'production', 'order-history', 'reports'],
+    approvalScopeMode: 'assigned_stages',
+    approvedStageIds: [],
+    permissions: ['orders.view', 'production.view', 'dispatch.view', 'reports.view'],
+  },
+};
 
 export const MEDIA_LIMITS = {
   IMAGE_MAX_BYTES: 5 * 1024 * 1024,

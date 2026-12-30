@@ -75,6 +75,48 @@ export function hasClientPermission(userRole, permissions, permission) {
   return Array.isArray(permissions) && permissions.includes(permission);
 }
 
+export function canClientApproveStage(userRole, approvalScopeMode, approvedStageIds, stageId) {
+  if (userRole === 'admin') return true;
+  if (approvalScopeMode === 'all') return true;
+  if (!stageId) return false;
+  return Array.isArray(approvedStageIds) && approvedStageIds.includes(stageId);
+}
+
+export function formatApprovalActionLabel(action) {
+  switch (action) {
+    case 'approved_and_moved':
+      return 'Approved & Moved';
+    case 'marked_completed':
+      return 'Marked Completed';
+    case 'marked_in_progress':
+      return 'Marked In Progress';
+    case 'reversed':
+      return 'Moved Backward';
+    case 'cutting_completed':
+      return 'Cutting Completed';
+    case 'dispatched':
+      return 'Dispatched';
+    default:
+      return action || 'Updated';
+  }
+}
+
+export function getApprovalActionTone(action) {
+  switch (action) {
+    case 'approved_and_moved':
+    case 'marked_completed':
+    case 'cutting_completed':
+    case 'dispatched':
+      return 'success';
+    case 'marked_in_progress':
+      return 'blue';
+    case 'reversed':
+      return 'warning';
+    default:
+      return 'neutral';
+  }
+}
+
 export function getCuttingStageId(stages = []) {
   const found = stages.find(isCuttingStage);
   return found ? found.id : 'stg-cutting';

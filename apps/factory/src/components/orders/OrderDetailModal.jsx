@@ -33,6 +33,7 @@ import { extractFirebaseErrorMessage } from '../../../../../shared/firebase';
 import {
   isCuttingStage,
   hasClientPermission,
+  canClientApproveStage,
   formatDateTime,
   safeMediaUrl,
   validateMediaFile,
@@ -79,6 +80,8 @@ export function OrderDetailModal({
   orders = [],
   userRole,
   permissions = [],
+  approvalScopeMode = 'all',
+  approvedStageIds = [],
   onClose,
   onUpdateOrder,
   onMoveOrderStage,
@@ -171,21 +174,46 @@ export function OrderDetailModal({
     effectiveStages.findIndex((s) => s.id === stageId)
   );
   const currentStage = effectiveStages[currentIdx];
+  const prevStage = currentIdx > 0 ? effectiveStages[currentIdx - 1] : null;
   const nextStage = effectiveStages[currentIdx + 1];
   const currentStageStatus = order.currentStageStatus || 'pending';
   const currentStageStatusLabel = STAGE_STATUS_LABELS[currentStageStatus] || 'Pending';
   const assignedStaff = staffList.find((s) => s.id === assignedStaffId);
   const isAdmin = userRole === 'admin';
   const canEditOrder = hasClientPermission(userRole, permissions, 'orders.edit');
-  const canEditBookingMeta = isAdmin || hasClientPermission(userRole, permissions, 'production.override');
+  const canUploadImages =
+    canEditOrder || hasClientPermission(userRole, permissions, 'orders.media_upload');
+  const canEditBookingMeta =
+    isAdmin ||
+    hasClientPermission(userRole, permissions, 'orders.edit_booking') ||
+    hasClientPermission(userRole, permissions, 'production.override');
   const canAdvanceStage = hasClientPermission(userRole, permissions, 'production.advance');
-  const canDispatch = hasClientPermission(userRole, permissions, 'dispatch.complete');
+  const canReverseStage = hasClientPermission(userRole, permissions, 'production.reverse');
+  const canStageStatusPerm =
+    hasClientPermission(userRole, permissions, 'production.stage_status') || canAdvanceStage;
+  const canApproveCurrentStage = canClientApproveStage(
+    userRole,
+    approvalScopeMode,
+    approvedStageIds,
+    currentStage?.id
+  );
+  const canApprovePrevStage = prevStage
+    ? canClientApproveStage(userRole, approvalScopeMode, approvedStageIds, prevStage.id)
+    : false;
+  const canMoveForwardHere = canAdvanceStage && canApproveCurrentStage;
+  const canMoveBackHere = Boolean(
+    prevStage && (isAdmin || (canReverseStage && canApproveCurrentStage && canApprovePrevStage))
+  );
+  const canChangeStatusHere = canStageStatusPerm && canApproveCurrentStage;
+  const canDispatch =
+    hasClientPermission(userRole, permissions, 'dispatch.complete') && canApproveCurrentStage;
   const canAssignCutting = hasClientPermission(userRole, permissions, 'cutting.assign');
   const canStartCutting = hasClientPermission(userRole, permissions, 'cutting.start');
   const canPauseCutting = hasClientPermission(userRole, permissions, 'cutting.pause');
   const canResumeCutting = hasClientPermission(userRole, permissions, 'cutting.resume');
-  const canCompleteCutting = hasClientPermission(userRole, permissions, 'cutting.complete');
-  const canSaveModal = canEditOrder || canAdvanceStage;
+  const canCompleteCutting =
+    hasClientPermission(userRole, permissions, 'cutting.complete') && canApproveCurrentStage;
+  const canSaveModal = canEditOrder || canUploadImages;
   const inCuttingStage = isCuttingStage(currentStage);
   const assignedTable = order.cuttingTableId
     ? cuttingTables.find((t) => t.id === order.cuttingTableId)
@@ -351,6 +379,31 @@ export function OrderDetailModal({
 
   const handleSave = async () => {
     if (isBusy) return;
+
+    // If caller only has image-upload permission (e.g. Designer preset), send only image fields
+    if (!canEditOrder) {
+      setModalError('');
+      setSaving(true);
+      try {
+        const { cleanNextImages, imagesChanged } = buildSanitizedMediaChanges();
+        if (!imagesChanged) {
+          onClose();
+          return;
+        }
+        await onUpdateOrder(order.id, {
+          images: cleanNextImages,
+          designImage: cleanNextImages[0]?.url || null,
+          designImageName: cleanNextImages[0]?.label || null,
+        });
+        onClose();
+      } catch (err) {
+        setModalError(extractFirebaseErrorMessage(err, 'Unable to save order images.'));
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     if (grandTotal <= 0) {
       setModalError('Order quantity must be greater than 0 pieces.');
       return;
@@ -389,13 +442,15 @@ export function OrderDetailModal({
         buildSanitizedMediaChanges();
 
       const patch = {
-        stageId,
         internalNotes,
         customerNote,
         attentionFlag,
         attentionReason: attentionFlag ? attentionReason : '',
         sizeGrid,
       };
+      if (stageId !== order.stageId) {
+        patch.stageId = stageId;
+      }
 
       if (cleanBillNo !== String(order.billNo || '').trim().toUpperCase()) {
         patch.billNo = cleanBillNo;
@@ -463,6 +518,20 @@ export function OrderDetailModal({
       onClose();
     } catch (err) {
       setModalError(extractFirebaseErrorMessage(err, 'Unable to delete order.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleMoveBack = async () => {
+    if (isBusy || !prevStage || !onMoveOrderStage) return;
+    setModalError('');
+    setSaving(true);
+    try {
+      await onMoveOrderStage(order.id, prevStage.id);
+      setStageId(prevStage.id);
+    } catch (err) {
+      setModalError(extractFirebaseErrorMessage(err, 'Unable to move order stage backward.'));
     } finally {
       setSaving(false);
     }
@@ -701,37 +770,70 @@ export function OrderDetailModal({
                   <strong>Current:</strong> {currentStage?.name} · <strong>Next step:</strong> move to{' '}
                   {nextStage.name}.
                 </span>
-                {((inCuttingStage && assignedTable && onCompleteCutting) ? canCompleteCutting : canAdvanceStage) && (
-                  <Button
-                    variant="success"
-                    size="sm"
-                    onClick={handleApproveAndMove}
-                    disabled={isBusy}
-                  >
-                    <Check size={14} />
-                    <span>Approve &amp; Move to {nextStage.name}</span>
-                  </Button>
-                )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {canMoveBackHere && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleMoveBack}
+                      disabled={isBusy}
+                    >
+                      <span>← Move Back to {prevStage.name}</span>
+                    </Button>
+                  )}
+                  {((inCuttingStage && assignedTable && onCompleteCutting) ? canCompleteCutting : canMoveForwardHere) && (
+                    <Button
+                      variant="success"
+                      size="sm"
+                      onClick={handleApproveAndMove}
+                      disabled={isBusy}
+                    >
+                      <Check size={14} />
+                      <span>Approve &amp; Move to {nextStage.name}</span>
+                    </Button>
+                  )}
+                </div>
               </>
             ) : (
               <>
                 <span>
                   <strong>Final stage reached:</strong> {currentStage?.name}. Ready for dispatch.
                 </span>
-                {!order.dispatchedAt && onMarkDispatched && canDispatch && (
-                  <Button
-                    variant="success"
-                    size="sm"
-                    onClick={handleDispatch}
-                    disabled={isBusy}
-                  >
-                    <Check size={14} />
-                    <span>Mark as Dispatched</span>
-                  </Button>
-                )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {canMoveBackHere && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleMoveBack}
+                      disabled={isBusy}
+                    >
+                      <span>← Move Back to {prevStage.name}</span>
+                    </Button>
+                  )}
+                  {!order.dispatchedAt && onMarkDispatched && canDispatch && (
+                    <Button
+                      variant="success"
+                      size="sm"
+                      onClick={handleDispatch}
+                      disabled={isBusy}
+                    >
+                      <Check size={14} />
+                      <span>Mark as Dispatched</span>
+                    </Button>
+                  )}
+                </div>
               </>
             )}
           </div>
+
+          {!isAdmin && !canApproveCurrentStage && (
+            <div className="od-readonly-stage" role="status">
+              <span>
+                Read-only stage — you can view all order details, but only staff authorized for{' '}
+                <strong>{currentStage?.name || 'this stage'}</strong> (or Admin) can approve or move this step.
+              </span>
+            </div>
+          )}
 
           {/* Circular Stage Timeline Card */}
           <div className="od-timeline-card">
@@ -750,7 +852,7 @@ export function OrderDetailModal({
                 )}
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
-                {currentStageStatus === 'pending' && onMoveOrderStage && canAdvanceStage && (
+                {currentStageStatus === 'pending' && onMoveOrderStage && canChangeStatusHere && (
                   <Button
                     variant="secondary"
                     size="sm"
@@ -760,7 +862,7 @@ export function OrderDetailModal({
                     Mark In Progress
                   </Button>
                 )}
-                {currentStageStatus !== 'completed' && onMoveOrderStage && canAdvanceStage && (
+                {currentStageStatus !== 'completed' && onMoveOrderStage && canChangeStatusHere && (
                   <Button
                     variant="primary"
                     size="sm"
@@ -776,6 +878,9 @@ export function OrderDetailModal({
               {effectiveStages.map((s, idx) => {
                 const isDone = idx < currentIdx;
                 const isCurrent = idx === currentIdx;
+                const historyEntry = Array.isArray(order.stageHistory)
+                  ? [...order.stageHistory].reverse().find((h) => h.stageId === s.id)
+                  : null;
                 return (
                   <div
                     key={s.id}
@@ -796,6 +901,16 @@ export function OrderDetailModal({
                     <span className="od-step__status">
                       {isDone ? 'Completed' : isCurrent ? currentStageStatusLabel : 'Waiting'}
                     </span>
+                    {isDone && historyEntry?.approvedByName && (
+                      <span
+                        className="od-step__by"
+                        title={`Approved by ${historyEntry.approvedByName}${
+                          historyEntry.completedAt ? ` · ${formatDateTime(historyEntry.completedAt)}` : ''
+                        }`}
+                      >
+                        By {historyEntry.approvedByName}
+                      </span>
+                    )}
                   </div>
                 );
               })}
@@ -1239,7 +1354,11 @@ export function OrderDetailModal({
                           {img.label}
                         </span>
                       </div>
-                      {canEditOrder && (
+                      {(canEditOrder ||
+                        (canUploadImages &&
+                          !(order.images || []).some(
+                            (oImg) => oImg.storagePath === img.storagePath
+                          ))) && (
                         <button
                           type="button"
                           className="ui-icon-btn"
@@ -1254,7 +1373,7 @@ export function OrderDetailModal({
                   ))}
                 </div>
               )}
-              {orderImages.length < 3 && canEditOrder && (
+              {orderImages.length < 3 && canUploadImages && (
                 <label
                   htmlFor="od-design-upload"
                   style={{

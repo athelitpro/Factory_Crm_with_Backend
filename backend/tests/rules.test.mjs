@@ -111,6 +111,40 @@ async function seedBaselineData() {
       permissions: ['orders.view', 'production.view'],
     });
 
+    await setDoc(doc(db, 'staff', 'stf-designer'), {
+      id: 'stf-designer',
+      uid: 'uid-stf-designer',
+      name: 'Asha Designer',
+      email: 'designer@example.com',
+      authRole: 'staff',
+      department: 'Designing',
+      status: 'Active',
+      disabled: false,
+      permissions: ['orders.view', 'orders.media_upload', 'production.view'],
+    });
+
+    await setDoc(doc(db, 'stageApprovals', 'apr-stf1'), {
+      id: 'apr-stf1',
+      orderId: 'ORD-2401',
+      actorStaffId: 'stf-1',
+      actorDepartment: 'Cutting',
+      stageId: 'stg-cutting',
+      stageName: 'Cutting',
+      action: 'cutting_completed',
+      timestamp: '2026-12-30T06:00:00.000Z',
+    });
+
+    await setDoc(doc(db, 'stageApprovals', 'apr-designer'), {
+      id: 'apr-designer',
+      orderId: 'ORD-2401',
+      actorStaffId: 'stf-designer',
+      actorDepartment: 'Designing',
+      stageId: 'stg-designing',
+      stageName: 'Designing',
+      action: 'approved_and_moved',
+      timestamp: '2026-12-30T06:30:00.000Z',
+    });
+
     await setDoc(doc(db, 'staff', 'stf-disabled'), {
       id: 'stf-disabled',
       uid: 'uid-stf-disabled',
@@ -483,6 +517,19 @@ describe('AthleitPRO Security Rules', () => {
         })
       );
 
+      // Allows image upload (NOT PDF upload) for Designer with orders.media_upload
+      const designerStorage = staffCtx('stf-designer').storage();
+      await assertSucceeds(
+        uploadBytes(ref(designerStorage, 'orders/ORD-2401/images/artwork.png'), new Uint8Array(512), {
+          contentType: 'image/png',
+        })
+      );
+      await assertFails(
+        uploadBytes(ref(designerStorage, 'orders/ORD-2401/documents/spec.pdf'), new Uint8Array(512), {
+          contentType: 'application/pdf',
+        })
+      );
+
       // Denies uploads from disabled staff even if they have permissions
       const disabledStorage = staffCtx('stf-disabled').storage();
       await assertFails(
@@ -533,6 +580,48 @@ describe('AthleitPRO Security Rules', () => {
           contentType: 'image/png',
         })
       );
+    });
+  });
+
+  describe('stageApprovals access rules', () => {
+    it('lets Admin read all approvals, active Staff read only their own, and denies everyone else and all writes', async () => {
+      const adminDb = adminCtx('stf-5').firestore();
+      const designerDb = staffCtx('stf-designer').firestore();
+      const disabledDb = staffCtx('stf-disabled').firestore();
+      const customerDb = customerCtx('cust-1').firestore();
+      const unauthDb = unauthCtx().firestore();
+
+      // Admin reads all
+      await assertSucceeds(getDoc(doc(adminDb, 'stageApprovals', 'apr-stf1')));
+      await assertSucceeds(getDoc(doc(adminDb, 'stageApprovals', 'apr-designer')));
+      await assertSucceeds(getDocs(collection(adminDb, 'stageApprovals')));
+
+      // Active Staff reads own only
+      await assertSucceeds(getDoc(doc(designerDb, 'stageApprovals', 'apr-designer')));
+      await assertSucceeds(
+        getDocs(
+          query(
+            collection(designerDb, 'stageApprovals'),
+            where('actorStaffId', '==', 'stf-designer')
+          )
+        )
+      );
+      await assertFails(getDoc(doc(designerDb, 'stageApprovals', 'apr-stf1')));
+      await assertFails(getDocs(collection(designerDb, 'stageApprovals')));
+
+      // Disabled Staff, Customer, Unauth denied
+      await assertFails(getDoc(doc(disabledDb, 'stageApprovals', 'apr-designer')));
+      await assertFails(getDoc(doc(customerDb, 'stageApprovals', 'apr-designer')));
+      await assertFails(getDoc(doc(unauthDb, 'stageApprovals', 'apr-designer')));
+
+      // All client writes denied (including Admin)
+      await assertFails(
+        setDoc(doc(adminDb, 'stageApprovals', 'apr-fake'), { actorStaffId: 'stf-5' })
+      );
+      await assertFails(
+        updateDoc(doc(designerDb, 'stageApprovals', 'apr-designer'), { action: 'tampered' })
+      );
+      await assertFails(deleteDoc(doc(adminDb, 'stageApprovals', 'apr-designer')));
     });
   });
 });

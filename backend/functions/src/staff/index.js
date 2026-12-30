@@ -7,7 +7,9 @@ import { requireRole, resolveStaffActor } from '../lib/auth.js';
 import { writeAuditAndActivity } from '../lib/audit.js';
 import { createCallable } from '../lib/callable.js';
 import {
+  APPROVAL_SCOPE_MODES,
   AUTH_ROLES,
+  DEFAULT_DEPARTMENT_TEMPLATES,
   DEFAULT_STAFF_MODULES,
   DEFAULT_STAFF_PERMISSIONS,
   STAFF_DEPARTMENTS,
@@ -16,6 +18,7 @@ import {
   STAFF_SHIFTS,
   STAFF_STATUSES,
 } from '../lib/constants.js';
+import { loadOrderedStages } from '../lib/stages.js';
 import { generateAndSendStaffPasswordSetupEmail } from '../lib/email.js';
 import {
   extractIdempotencyKey,
@@ -62,12 +65,64 @@ function sanitizeAllowedList(rawList, allowedList, fieldName) {
   return clean;
 }
 
+function normalizeDeptKey(name = '') {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+(departement|department)$/i, '');
+}
+
+function resolveDepartmentTemplate(settingsData, department) {
+  const targetKey = normalizeDeptKey(department);
+  const custom = settingsData?.departmentTemplates;
+  if (custom && typeof custom === 'object') {
+    const exactKey = Object.keys(custom).find((k) => normalizeDeptKey(k) === targetKey);
+    if (exactKey && custom[exactKey]) return custom[exactKey];
+  }
+  const builtInKey = Object.keys(DEFAULT_DEPARTMENT_TEMPLATES).find(
+    (k) => normalizeDeptKey(k) === targetKey
+  );
+  return builtInKey ? DEFAULT_DEPARTMENT_TEMPLATES[builtInKey] : null;
+}
+
+function sanitizeStageIdList(rawList, validStageIds, fieldName) {
+  if (!Array.isArray(rawList)) {
+    throw new HttpsError('invalid-argument', `${fieldName} must be an array.`);
+  }
+  const seen = new Set();
+  const clean = [];
+  for (let i = 0; i < rawList.length; i += 1) {
+    const val = requireNonEmptyString(rawList[i], `${fieldName}[${i}]`, { maxLength: 80 });
+    if (validStageIds && validStageIds.size > 0 && !validStageIds.has(val)) {
+      throw new HttpsError('invalid-argument', `Invalid workflow stage ID in ${fieldName}: ${val}`);
+    }
+    if (!seen.has(val)) {
+      seen.add(val);
+      clean.push(val);
+    }
+  }
+  return clean;
+}
+
 export const createStaffAccount = createCallable('createStaffAccount', { maxInstances: 2 }, async (request) => {
   const caller = requireRole(request, ['admin']);
   const data = assertPlainObject(request.data, 'request');
   rejectUnknownKeys(
     data,
-    ['name', 'email', 'password', 'authRole', 'role', 'department', 'shift', 'modules', 'permissions', 'idempotencyKey'],
+    [
+      'name',
+      'email',
+      'password',
+      'authRole',
+      'role',
+      'department',
+      'shift',
+      'modules',
+      'permissions',
+      'approvalScopeMode',
+      'approvedStageIds',
+      'idempotencyKey',
+    ],
     'createStaffAccount'
   );
 
@@ -78,28 +133,6 @@ export const createStaffAccount = createCallable('createStaffAccount', { maxInst
   const roleTitle = optionalString(data.role, 'role', { maxLength: 120 }) || '';
   const department = requireNonEmptyString(data.department, 'department', { maxLength: 80 });
   const shift = optionalString(data.shift, 'shift', { maxLength: 80 }) || '';
-  const modules =
-    authRole === 'admin'
-      ? [...STAFF_MODULE_IDS]
-      : data.modules !== undefined
-      ? sanitizeAllowedList(data.modules, STAFF_MODULE_IDS, 'modules')
-      : [...DEFAULT_STAFF_MODULES];
-  const permissions =
-    authRole === 'admin'
-      ? [...STAFF_PERMISSION_IDS]
-      : data.permissions !== undefined
-      ? sanitizeAllowedList(data.permissions, STAFF_PERMISSION_IDS, 'permissions')
-      : [...DEFAULT_STAFF_PERMISSIONS];
-
-  let password;
-  if (data.password !== undefined && data.password !== null && data.password !== '') {
-    password = requireNonEmptyString(data.password, 'password', { maxLength: 128 });
-    if (password.length < 6) {
-      throw new HttpsError('invalid-argument', 'password must be at least 6 characters.');
-    }
-  } else {
-    password = `${crypto.randomBytes(16).toString('hex')}Aa1!`;
-  }
 
   const db = getFirestore();
   const auth = getAuth();
@@ -113,6 +146,67 @@ export const createStaffAccount = createCallable('createStaffAccount', { maxInst
     if (existingIdem?.exists && existingIdem.result) {
       return existingIdem.result;
     }
+  }
+
+  // Load settings & live stages for defaults and stage validation
+  const [settingsSnap, orderedStages] = await Promise.all([
+    db.collection('factorySettings').doc('default').get(),
+    loadOrderedStages(db, db),
+  ]);
+  const settingsData = settingsSnap.exists ? settingsSnap.data() : {};
+  const validStageIds = new Set(orderedStages.map((s) => s.id));
+  const deptTemplate = resolveDepartmentTemplate(settingsData, department);
+
+  const modules =
+    authRole === 'admin'
+      ? [...STAFF_MODULE_IDS]
+      : data.modules !== undefined
+      ? sanitizeAllowedList(data.modules, STAFF_MODULE_IDS, 'modules')
+      : Array.isArray(deptTemplate?.modules)
+      ? sanitizeAllowedList(deptTemplate.modules, STAFF_MODULE_IDS, 'departmentTemplate.modules')
+      : [...DEFAULT_STAFF_MODULES];
+
+  const permissions =
+    authRole === 'admin'
+      ? [...STAFF_PERMISSION_IDS]
+      : data.permissions !== undefined
+      ? sanitizeAllowedList(data.permissions, STAFF_PERMISSION_IDS, 'permissions')
+      : Array.isArray(deptTemplate?.permissions)
+      ? sanitizeAllowedList(
+          deptTemplate.permissions,
+          STAFF_PERMISSION_IDS,
+          'departmentTemplate.permissions'
+        )
+      : [...DEFAULT_STAFF_PERMISSIONS];
+
+  const approvalScopeMode =
+    authRole === 'admin'
+      ? 'all'
+      : data.approvalScopeMode !== undefined
+      ? requireEnum(data.approvalScopeMode, APPROVAL_SCOPE_MODES, 'approvalScopeMode')
+      : APPROVAL_SCOPE_MODES.includes(deptTemplate?.approvalScopeMode)
+      ? deptTemplate.approvalScopeMode
+      : 'assigned_stages';
+
+  const approvedStageIds =
+    authRole === 'admin' || approvalScopeMode === 'all'
+      ? []
+      : data.approvedStageIds !== undefined
+      ? sanitizeStageIdList(data.approvedStageIds, validStageIds, 'approvedStageIds')
+      : Array.isArray(deptTemplate?.approvedStageIds)
+      ? deptTemplate.approvedStageIds.filter((id) =>
+          validStageIds.size > 0 ? validStageIds.has(id) : true
+        )
+      : [];
+
+  let password;
+  if (data.password !== undefined && data.password !== null && data.password !== '') {
+    password = requireNonEmptyString(data.password, 'password', { maxLength: 128 });
+    if (password.length < 6) {
+      throw new HttpsError('invalid-argument', 'password must be at least 6 characters.');
+    }
+  } else {
+    password = `${crypto.randomBytes(16).toString('hex')}Aa1!`;
   }
 
   // Pre-check Firestore uniqueness & caller active state before creating Auth user
@@ -178,6 +272,8 @@ export const createStaffAccount = createCallable('createStaffAccount', { maxInst
         shift,
         modules,
         permissions,
+        approvalScopeMode,
+        approvedStageIds,
         status: 'Active',
         disabled: false,
         createdAt: now,
@@ -252,7 +348,20 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
   const patch = assertPlainObject(data.patch, 'patch');
   rejectUnknownKeys(
     patch,
-    ['name', 'email', 'authRole', 'role', 'department', 'shift', 'status', 'disabled', 'modules', 'permissions'],
+    [
+      'name',
+      'email',
+      'authRole',
+      'role',
+      'department',
+      'shift',
+      'status',
+      'disabled',
+      'modules',
+      'permissions',
+      'approvalScopeMode',
+      'approvedStageIds',
+    ],
     'updateStaffAccount.patch'
   );
 
@@ -299,10 +408,27 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
       'patch.permissions'
     );
   }
+  if (patch.approvalScopeMode !== undefined) {
+    normalizedPatch.approvalScopeMode = requireEnum(
+      patch.approvalScopeMode,
+      APPROVAL_SCOPE_MODES,
+      'patch.approvalScopeMode'
+    );
+  }
 
   const db = getFirestore();
   const auth = getAuth();
   const now = new Date().toISOString();
+
+  if (patch.approvedStageIds !== undefined) {
+    const orderedStages = await loadOrderedStages(db, db);
+    const validStageIds = new Set(orderedStages.map((s) => s.id));
+    normalizedPatch.approvedStageIds = sanitizeStageIdList(
+      patch.approvedStageIds,
+      validStageIds,
+      'patch.approvedStageIds'
+    );
+  }
 
   let targetUid = null;
   let nextAuthRole = null;
@@ -335,6 +461,8 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
       permissions: Array.isArray(existing.permissions)
         ? existing.permissions
         : DEFAULT_STAFF_PERMISSIONS,
+      approvalScopeMode: existing.approvalScopeMode ?? null,
+      approvedStageIds: Array.isArray(existing.approvedStageIds) ? existing.approvedStageIds : [],
       updatedAt: existing.updatedAt ?? null,
     };
 
@@ -399,12 +527,22 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
 
     const prevPerms = Array.isArray(existing.permissions) ? existing.permissions : DEFAULT_STAFF_PERMISSIONS;
     const prevModules = Array.isArray(existing.modules) ? existing.modules : DEFAULT_STAFF_MODULES;
+    const prevStages = Array.isArray(existing.approvedStageIds) ? existing.approvedStageIds : [];
+    const stagesChanged =
+      normalizedPatch.approvedStageIds !== undefined ||
+      normalizedPatch.approvalScopeMode !== undefined;
     const permsChanged =
-      normalizedPatch.permissions !== undefined || normalizedPatch.modules !== undefined;
+      normalizedPatch.permissions !== undefined ||
+      normalizedPatch.modules !== undefined ||
+      stagesChanged;
 
     if (effectiveNextRole === 'admin' && roleChanged) {
       normalizedPatch.modules = [...STAFF_MODULE_IDS];
       normalizedPatch.permissions = [...STAFF_PERMISSION_IDS];
+      normalizedPatch.approvalScopeMode = 'all';
+      normalizedPatch.approvedStageIds = [];
+    } else if (normalizedPatch.approvalScopeMode === 'all') {
+      normalizedPatch.approvedStageIds = [];
     }
 
     tx.update(staffRef, {
@@ -413,12 +551,14 @@ export const updateStaffAccount = createCallable('updateStaffAccount', { maxInst
     });
 
     const prevSummary = permsChanged
-      ? `${existing.authRole} · modules(${prevModules.length}) · perms(${prevPerms.length})`
+      ? `${existing.authRole} · modules(${prevModules.length}) · perms(${prevPerms.length}) · stages(${existing.approvalScopeMode === 'all' ? 'all' : prevStages.length})`
       : `${existing.authRole} · ${existing.status}${existing.disabled ? ' · Disabled' : ''}`;
     const nextModules = normalizedPatch.modules || prevModules;
     const nextPerms = normalizedPatch.permissions || prevPerms;
+    const nextScope = normalizedPatch.approvalScopeMode || existing.approvalScopeMode || 'assigned_stages';
+    const nextStages = normalizedPatch.approvedStageIds || prevStages;
     const nextSummary = permsChanged
-      ? `${nextAuthRole} · modules(${nextModules.length}) · perms(${nextPerms.length})`
+      ? `${nextAuthRole} · modules(${nextModules.length}) · perms(${nextPerms.length}) · stages(${nextScope === 'all' ? 'all' : nextStages.length})`
       : `${nextAuthRole} · ${normalizedPatch.status || existing.status}${effectiveNextDisabled ? ' · Disabled' : ''}`;
 
     const actionType = roleChanged

@@ -1,8 +1,8 @@
 import '../lib/init.js';
 import { getFirestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { assertStaffPermission, requireRole, resolveStaffActor } from '../lib/auth.js';
-import { writeAuditAndActivity } from '../lib/audit.js';
+import { assertCanApproveStage, assertStaffPermission, requireRole, resolveStaffActor } from '../lib/auth.js';
+import { writeAuditAndActivity, writeStageApproval } from '../lib/audit.js';
 import { createCallable } from '../lib/callable.js';
 import { CUTTING_PROGRESS_STATUSES, CUTTING_TABLE_STATUSES, STAGE_STATUSES } from '../lib/constants.js';
 import { buildCustomerOrderProjection } from '../lib/projection.js';
@@ -488,6 +488,7 @@ export const completeCutting = createCallable('completeCutting', async (request)
         `Order ${orderId} is not currently in the Cutting stage.`
       );
     }
+    assertCanApproveStage(actor, currentStage.id, currentStage.name);
 
     const nextStage = orderStages[currentIdx + 1];
     if (!nextStage) {
@@ -517,7 +518,7 @@ export const completeCutting = createCallable('completeCutting', async (request)
       });
     }
 
-    const nextHistory = appendStageCompletion(order.stageHistory, currentStage, now);
+    const nextHistory = appendStageCompletion(order.stageHistory, currentStage, now, actor);
     const nextNote = `Cutting completed. Order moved to ${nextStage.name} stage.`;
 
     const updatedOrder = {
@@ -549,6 +550,17 @@ export const completeCutting = createCallable('completeCutting', async (request)
     );
 
     const tableName = tableSnap?.data()?.name || 'Table';
+    writeStageApproval(tx, db, {
+      actor,
+      order,
+      stageId: currentStage.id,
+      stageName: currentStage.name,
+      nextStageId: nextStage.id,
+      nextStageName: nextStage.name,
+      action: 'cutting_completed',
+      timestamp: now,
+      note: `Completed on ${tableName}`,
+    });
     writeAuditAndActivity(tx, db, {
       actor,
       timestamp: now,
