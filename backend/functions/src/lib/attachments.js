@@ -179,7 +179,8 @@ async function verifyStorageObject(bucket, storagePath, { allowedMimeTypes, maxB
   return { size, contentType };
 }
 
-async function validateSingleImageEntry(bucket, rawItem, orderId, fieldLabel) {
+export async function validateSingleImageEntry(bucketOrNull, rawItem, orderId, fieldLabel) {
+  const bucket = bucketOrNull || getStorageBucket();
   const item = assertPlainObject(rawItem, fieldLabel);
   rejectUnknownKeys(
     item,
@@ -221,8 +222,8 @@ export async function validateOrderAttachments(orderId, { images, documents, ord
     if (!Array.isArray(images)) {
       throw new HttpsError('invalid-argument', 'images must be an array.');
     }
-    if (images.length > 20) {
-      throw new HttpsError('invalid-argument', 'At most 20 images are allowed per order.');
+    if (images.length > 40) {
+      throw new HttpsError('invalid-argument', 'At most 40 images are allowed per order.');
     }
     for (let i = 0; i < images.length; i += 1) {
       validatedImages.push(await validateSingleImageEntry(bucket, images[i], orderId, `images[${i}]`));
@@ -292,7 +293,13 @@ export async function validateOrderAttachments(orderId, { images, documents, ord
   };
 }
 
-export function collectRemovedStoragePaths(previousOrder, nextImages, nextDocuments, nextOrderSheetPhotos) {
+export function collectRemovedStoragePaths(
+  previousOrder,
+  nextImages,
+  nextDocuments,
+  nextOrderSheetPhotos,
+  nextTeams
+) {
   const removed = [];
   const nextImageSet = new Set(
     (Array.isArray(nextImages) ? nextImages : previousOrder.images || [])
@@ -308,18 +315,46 @@ export function collectRemovedStoragePaths(previousOrder, nextImages, nextDocume
       )
       .filter(Boolean)
   );
+  const nextTeamPhotoPaths = new Set(
+    (Array.isArray(nextTeams) ? nextTeams : previousOrder.teams || [])
+      .map((t) => t?.photo?.storagePath)
+      .filter(Boolean)
+  );
 
   if (Array.isArray(nextImages)) {
     for (const oldImg of previousOrder.images || []) {
-      if (oldImg?.storagePath && !nextImageSet.has(oldImg.storagePath) && !nextSheetPaths.has(oldImg.storagePath)) {
+      if (
+        oldImg?.storagePath &&
+        !nextImageSet.has(oldImg.storagePath) &&
+        !nextSheetPaths.has(oldImg.storagePath) &&
+        !nextTeamPhotoPaths.has(oldImg.storagePath)
+      ) {
         removed.push(oldImg.storagePath);
+      }
+    }
+  }
+  if (Array.isArray(nextTeams) && Array.isArray(previousOrder.teams)) {
+    for (const oldTeam of previousOrder.teams) {
+      const oldPath = oldTeam?.photo?.storagePath;
+      if (
+        oldPath &&
+        !nextTeamPhotoPaths.has(oldPath) &&
+        !nextImageSet.has(oldPath) &&
+        !nextSheetPaths.has(oldPath)
+      ) {
+        removed.push(oldPath);
       }
     }
   }
   if (nextOrderSheetPhotos !== undefined && previousOrder.orderSheetPhotos) {
     for (const slot of ['upper', 'lower']) {
       const oldPath = previousOrder.orderSheetPhotos?.[slot]?.storagePath;
-      if (oldPath && !nextSheetPaths.has(oldPath) && !nextImageSet.has(oldPath)) {
+      if (
+        oldPath &&
+        !nextSheetPaths.has(oldPath) &&
+        !nextImageSet.has(oldPath) &&
+        !nextTeamPhotoPaths.has(oldPath)
+      ) {
         removed.push(oldPath);
       }
     }

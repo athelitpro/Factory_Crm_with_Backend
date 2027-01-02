@@ -28,3 +28,23 @@ export function appendStageCompletion(stageHistory, stage, completedAt, actor = 
   }
   return [...prev, entry];
 }
+
+/**
+ * When an order is moved backward / redone to `targetStageOrderIndex`, trims
+ * completed entries for that target stage and any stages after it so the visual
+ * timeline accurately shows reopened stages as pending/in-progress again.
+ * Immutable permanent history remains intact in `stageApprovals` and `auditLogs`.
+ */
+export function truncateStageHistoryOnReverse(stageHistory, orderedStages, targetStageOrderIndex) {
+  if (!Array.isArray(stageHistory)) return [];
+  const indexById = new Map();
+  for (let i = 0; i < (orderedStages || []).length; i += 1) {
+    const s = orderedStages[i];
+    indexById.set(s.id, Number.isInteger(s.orderIndex) ? s.orderIndex : i);
+  }
+  return stageHistory.filter((entry) => {
+    const idx = indexById.get(entry?.stageId);
+    if (idx === undefined) return true;
+    return idx < targetStageOrderIndex;
+  });
+}

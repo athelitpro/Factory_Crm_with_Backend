@@ -313,7 +313,14 @@ export function OrdersView({
                       )}
                     </td>
                     <td className="ord-col-sticky-party">
-                      <div className="ord-dispatch-party">{order.customerName}</div>
+                      <div className="ord-dispatch-party" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span>{order.customerName}</span>
+                        {order.orderKind === 'event' && (
+                          <Badge tone="blue">
+                            Event · {Number(order.teamCount) || order.teams?.length || 0}T
+                          </Badge>
+                        )}
+                      </div>
                       {order.title && (
                         <div className="ord-dispatch-sub">{order.title}</div>
                       )}

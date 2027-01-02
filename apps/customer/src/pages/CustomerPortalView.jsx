@@ -152,9 +152,9 @@ export function CustomerPortalView({
         {/* Header */}
         <header className="cp-header cp-rv">
           <div className="cp-brand">
-            <img className="cp-brand__mk" src="/brand/athelitpro-mark.png?v=2" alt="AthleitPRO" />
+            <img className="cp-brand__mk" src="/brand/athelitpro-mark.png?v=2" alt="Athelitpro" />
             <span className="cp-brand__div" aria-hidden="true" />
-            <img className="cp-brand__wd" src="/brand/athelitpro-wordmark.png" alt="AthleitPRO" />
+            <img className="cp-brand__wd" src="/brand/athelitpro-wordmark.png" alt="Athelitpro" />
           </div>
 
           <div className="cp-header__actions">
@@ -258,6 +258,14 @@ export function CustomerPortalView({
               </p>
 
               <div className="cp-order-specs cp-rv" style={{ '--i': 4 }}>
+                {activeOrder.orderKind === 'event' && (
+                  <span className="cp-spec-chip">
+                    Event Order · {Number(activeOrder.teamCount) || activeOrder.teamNames?.length || 0}{' '}
+                    {(Number(activeOrder.teamCount) || activeOrder.teamNames?.length || 0) === 1
+                      ? 'Team'
+                      : 'Teams'}
+                  </span>
+                )}
                 <span className="cp-spec-chip">
                   <Package size={14} color="var(--cp-blue)" />
                   Quantity: {(Number(activeOrder.totalQty) || 0).toLocaleString()} (
@@ -270,6 +278,16 @@ export function CustomerPortalView({
                     : `Target Delivery: ${activeOrder.dueDate}`}
                 </span>
               </div>
+              {activeOrder.orderKind === 'event' &&
+                Array.isArray(activeOrder.teamNames) &&
+                activeOrder.teamNames.length > 0 && (
+                  <p
+                    className="cp-hero__sub cp-rv"
+                    style={{ '--i': 4, fontSize: 13, marginTop: 8, opacity: 0.85 }}
+                  >
+                    Teams: {activeOrder.teamNames.join(' · ')}
+                  </p>
+                )}
             </section>
 
             {/* Timeline Panel */}
@@ -369,7 +387,7 @@ export function CustomerPortalView({
         )}
 
         <div className="cp-legal cp-rv" style={{ '--i': 7 }}>
-          <img src="/brand/athelitpro-wordmark.png" alt="AthleitPRO" />
+          <img src="/brand/athelitpro-wordmark.png" alt="Athelitpro" />
           <small>ORDER TRACKING · BE FEARLESS</small>
         </div>
       </div>

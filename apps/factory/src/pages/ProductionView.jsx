@@ -226,6 +226,11 @@ export function ProductionView({
                         </div>
 
                         <div className="ord-card__badges">
+                          {order.orderKind === 'event' && (
+                            <Badge tone="blue">
+                              Event · {Number(order.teamCount) || order.teams?.length || 0}T
+                            </Badge>
+                          )}
                           <Badge
                             tone={
                               order.priority === 'Urgent'
@@ -273,8 +278,13 @@ export function ProductionView({
                       onClick={() => onSelectOrder(order)}
                     >
                       <td>
-                        <div style={{ fontWeight: 700, color: 'var(--color-ink-primary)', fontSize: 14 }}>
-                          {order.customerName}
+                        <div style={{ fontWeight: 700, color: 'var(--color-ink-primary)', fontSize: 14, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span>{order.customerName}</span>
+                          {order.orderKind === 'event' && (
+                            <Badge tone="blue">
+                              Event · {Number(order.teamCount) || order.teams?.length || 0}T
+                            </Badge>
+                          )}
                         </div>
                         <div style={{ fontSize: 12, color: 'var(--color-ink-muted)' }}>
                           Order No. {order.id}

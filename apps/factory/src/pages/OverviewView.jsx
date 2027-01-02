@@ -359,8 +359,13 @@ export function OverviewView({
                   <div className="ov-list-row__left">
                     <RingProgress percent={pct} color={ringColor} />
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--color-ink-primary)' }}>
-                        {order.customerName}
+                      <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--color-ink-primary)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span>{order.customerName}</span>
+                        {order.orderKind === 'event' && (
+                          <Badge tone="blue">
+                            Event · {Number(order.teamCount) || order.teams?.length || 0}T
+                          </Badge>
+                        )}
                       </div>
                       <div style={{ fontSize: 12, color: 'var(--color-ink-muted)' }}>
                         Order No. {order.id} · {order.title} · {stg?.name}

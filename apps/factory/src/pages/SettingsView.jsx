@@ -1032,7 +1032,7 @@ export function SettingsView({
             id="factory"
             icon={Building2}
             title="Factory Unit Configuration"
-            summary={`${factorySettings.factoryName || 'AthleitPRO'} · Daily Limit: ${factorySettings.dailyCapacityUnits ?? 850} pcs/day`}
+            summary={`${factorySettings.factoryName || 'Athelitpro'} · Daily Limit: ${factorySettings.dailyCapacityUnits ?? 850} pcs/day`}
             isOpen={openSection === 'factory'}
             onToggle={() => toggleSection('factory')}
           >

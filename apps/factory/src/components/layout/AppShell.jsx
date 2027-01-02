@@ -491,7 +491,7 @@ export function AppShell({
                 <Menu size={19} />
               </button>
               <div className="app-topbar__breadcrumb">
-                <span>AthleitPRO</span>
+                <span>Athelitpro</span>
                 <span>/</span>
                 <strong>{pageTitle}</strong>
               </div>

@@ -33,6 +33,12 @@ export function collectReferencedStoragePaths(orderDocs = []) {
         referenced.add(sheetPath);
       }
     }
+    for (const team of order.teams || []) {
+      const teamPath = team?.photo?.storagePath;
+      if (typeof teamPath === 'string' && teamPath.startsWith('orders/')) {
+        referenced.add(teamPath);
+      }
+    }
   }
   return referenced;
 }

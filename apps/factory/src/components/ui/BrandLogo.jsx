@@ -7,7 +7,7 @@ export function BrandLogo({ variant = 'horizontal', size = 'md', showTagline = f
       <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center' }}>
         <img
           src="/brand/athelitpro-lockup.png?v=2"
-          alt="AthleitPRO — Be Fearless"
+          alt="Athelitpro — Be Fearless"
           style={{
             height: heightMap[size] || 92,
             width: 'auto',
@@ -24,7 +24,7 @@ export function BrandLogo({ variant = 'horizontal', size = 'md', showTagline = f
     return (
       <img
         src="/brand/athelitpro-mark.png?v=2"
-        alt="AthleitPRO"
+        alt="Athelitpro"
         style={{
           height: heightMap[size] || 34,
           width: 'auto',
@@ -50,7 +50,7 @@ export function BrandLogo({ variant = 'horizontal', size = 'md', showTagline = f
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
         <img
           src="/brand/athelitpro-wordmark.png"
-          alt="AthleitPRO"
+          alt="Athelitpro"
           style={{ height: wordH, width: 'auto', objectFit: 'contain', display: 'block' }}
         />
         {showTagline && (

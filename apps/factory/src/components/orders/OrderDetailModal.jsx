@@ -15,12 +15,16 @@ import {
   ArrowLeftRight,
   FileText,
   Printer,
+  RotateCcw,
+  Users,
+  Trash2,
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { Badge } from '../ui/Badge';
 import { AssignCuttingTableModal, getTableStatusTone } from '../cutting/AssignCuttingTableModal';
 import { OrderSheetPreview } from './OrderSheetPreview';
+import { EventOrderSheetPreview } from './EventOrderSheetPreview';
 import {
   GARMENT_SIZES,
   CUTTING_PROGRESS_STATUSES,
@@ -119,6 +123,11 @@ export function OrderDetailModal({
   const [markUrgent, setMarkUrgent] = useState(order?.priority === 'Urgent');
   const [tableModalOpen, setTableModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('details'); // 'details' | 'sheet'
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [redoModalOpen, setRedoModalOpen] = useState(false);
+  const [redoTargetStageId, setRedoTargetStageId] = useState('');
+  const [redoReason, setRedoReason] = useState('');
+  const [redoError, setRedoError] = useState('');
   const prevOrderIdRef = useRef(order?.id || null);
 
   const [uploadingMedia, setUploadingMedia] = useState(false);
@@ -159,6 +168,11 @@ export function OrderDetailModal({
     setDueDate(order.dueDate || '');
     setMarkUrgent(order.priority === 'Urgent');
     setActiveTab('details');
+    setDeleteConfirmOpen(false);
+    setRedoModalOpen(false);
+    setRedoTargetStageId('');
+    setRedoReason('');
+    setRedoError('');
     setModalError('');
     setUploadProgressText('');
   }, [order]);
@@ -180,6 +194,8 @@ export function OrderDetailModal({
   const currentStageStatusLabel = STAGE_STATUS_LABELS[currentStageStatus] || 'Pending';
   const assignedStaff = staffList.find((s) => s.id === assignedStaffId);
   const isAdmin = userRole === 'admin';
+  const isEventOrder = order.orderKind === 'event';
+  const eventTeamCount = Number(order.teamCount) || (Array.isArray(order.teams) ? order.teams.length : 0);
   const canEditOrder = hasClientPermission(userRole, permissions, 'orders.edit');
   const canUploadImages =
     canEditOrder || hasClientPermission(userRole, permissions, 'orders.media_upload');
@@ -189,6 +205,8 @@ export function OrderDetailModal({
     hasClientPermission(userRole, permissions, 'production.override');
   const canAdvanceStage = hasClientPermission(userRole, permissions, 'production.advance');
   const canReverseStage = hasClientPermission(userRole, permissions, 'production.reverse');
+  const canReverseAnyStage =
+    isAdmin || hasClientPermission(userRole, permissions, 'production.reverse_any');
   const canSkipStagePerm =
     isAdmin ||
     hasClientPermission(userRole, permissions, 'production.skip_stages') ||
@@ -201,13 +219,18 @@ export function OrderDetailModal({
     approvedStageIds,
     currentStage?.id
   );
-  const canApprovePrevStage = prevStage
-    ? canClientApproveStage(userRole, approvalScopeMode, approvedStageIds, prevStage.id)
-    : false;
+  const reversibleStages =
+    isAdmin || (canReverseStage && canReverseAnyStage)
+      ? effectiveStages.filter((_, idx) => idx < currentIdx)
+      : canReverseStage && canApproveCurrentStage
+      ? effectiveStages.filter(
+          (s, idx) =>
+            idx < currentIdx &&
+            canClientApproveStage(userRole, approvalScopeMode, approvedStageIds, s.id)
+        )
+      : [];
   const canMoveForwardHere = canAdvanceStage && canApproveCurrentStage;
-  const canMoveBackHere = Boolean(
-    prevStage && (isAdmin || (canReverseStage && canApproveCurrentStage && canApprovePrevStage))
-  );
+  const canMoveBackHere = Boolean(reversibleStages.length > 0 && onMoveOrderStage);
   const canChangeStatusHere = canStageStatusPerm && canApproveCurrentStage;
   const canDispatch =
     hasClientPermission(userRole, permissions, 'dispatch.complete') && canApproveCurrentStage;
@@ -231,7 +254,8 @@ export function OrderDetailModal({
           if (idx < currentIdx) {
             return (
               canReverseStage &&
-              canClientApproveStage(userRole, approvalScopeMode, approvedStageIds, s.id)
+              (canReverseAnyStage ||
+                canClientApproveStage(userRole, approvalScopeMode, approvedStageIds, s.id))
             );
           }
           return true;
@@ -575,23 +599,51 @@ export function OrderDetailModal({
     setSaving(true);
     try {
       await onDeleteOrder(order.id);
+      setDeleteConfirmOpen(false);
       onClose();
     } catch (err) {
+      setDeleteConfirmOpen(false);
       setModalError(extractFirebaseErrorMessage(err, 'Unable to delete order.'));
     } finally {
       setSaving(false);
     }
   };
 
-  const handleMoveBack = async () => {
-    if (isBusy || !prevStage || !onMoveOrderStage) return;
+  const openRedoModal = (suggestedStageId = '') => {
+    if (!canMoveBackHere) return;
+    const defaultId =
+      suggestedStageId && reversibleStages.some((s) => s.id === suggestedStageId)
+        ? suggestedStageId
+        : reversibleStages[reversibleStages.length - 1]?.id || '';
+    setRedoTargetStageId(defaultId);
+    setRedoReason('');
+    setRedoError('');
+    setRedoModalOpen(true);
+  };
+
+  const handleConfirmRedo = async () => {
+    if (isBusy || !onMoveOrderStage) return;
+    if (!redoTargetStageId) {
+      setRedoError('Select a stage to move back to.');
+      return;
+    }
+    const cleanReason = redoReason.trim();
+    if (cleanReason.length < 3) {
+      setRedoError('Please enter a short reason for redoing/moving back this order.');
+      return;
+    }
+    setRedoError('');
     setModalError('');
     setSaving(true);
     try {
-      await onMoveOrderStage(order.id, prevStage.id);
-      setStageId(prevStage.id);
+      await onMoveOrderStage(order.id, redoTargetStageId, undefined, {
+        overrideReason: cleanReason,
+      });
+      setStageId(redoTargetStageId);
+      setRedoModalOpen(false);
+      setRedoReason('');
     } catch (err) {
-      setModalError(extractFirebaseErrorMessage(err, 'Unable to move order stage backward.'));
+      setRedoError(extractFirebaseErrorMessage(err, 'Unable to redo/move order stage backward.'));
     } finally {
       setSaving(false);
     }
@@ -689,11 +741,12 @@ export function OrderDetailModal({
             {isAdmin && (
               <Button
                 variant="danger"
-                onClick={handleDelete}
+                onClick={() => setDeleteConfirmOpen(true)}
                 disabled={isBusy}
                 style={{ marginRight: 'auto' }}
               >
-                Delete Order
+                <Trash2 size={14} />
+                <span>Delete Order</span>
               </Button>
             )}
             <Button variant="secondary" onClick={onClose} disabled={isBusy}>
@@ -743,6 +796,12 @@ export function OrderDetailModal({
               <div style={{ minWidth: 0 }}>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
                   <Badge tone="blue">{currentStage?.name || 'In Progress'}</Badge>
+                  {isEventOrder && (
+                    <Badge tone="blue">
+                      <Users size={11} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+                      Event · {eventTeamCount} {eventTeamCount === 1 ? 'Team' : 'Teams'}
+                    </Badge>
+                  )}
                   <Badge
                     tone={
                       order.priority === 'Urgent'
@@ -794,11 +853,21 @@ export function OrderDetailModal({
           </div>
 
           {activeTab === 'sheet' ? (
-            <OrderSheetPreview
-              order={order}
-              canEdit={canEditOrder}
-              onUpdateOrder={onUpdateOrder}
-            />
+            isEventOrder ? (
+              <EventOrderSheetPreview
+                order={order}
+                garmentSizes={garmentSizes}
+                canEdit={canEditOrder}
+                canUploadPhotos={canUploadImages}
+                onUpdateOrder={onUpdateOrder}
+              />
+            ) : (
+              <OrderSheetPreview
+                order={order}
+                canEdit={canEditOrder}
+                onUpdateOrder={onUpdateOrder}
+              />
+            )
           ) : (
             <>
           {/* Next step callout */}
@@ -835,10 +904,11 @@ export function OrderDetailModal({
                     <Button
                       variant="secondary"
                       size="sm"
-                      onClick={handleMoveBack}
+                      onClick={() => openRedoModal(prevStage?.id)}
                       disabled={isBusy}
                     >
-                      <span>← Move Back to {prevStage.name}</span>
+                      <RotateCcw size={13} />
+                      <span>Redo / Move Back</span>
                     </Button>
                   )}
                   {((inCuttingStage && assignedTable && onCompleteCutting) ? canCompleteCutting : canMoveForwardHere) && (
@@ -864,10 +934,11 @@ export function OrderDetailModal({
                     <Button
                       variant="secondary"
                       size="sm"
-                      onClick={handleMoveBack}
+                      onClick={() => openRedoModal(prevStage?.id)}
                       disabled={isBusy}
                     >
-                      <span>← Move Back to {prevStage.name}</span>
+                      <RotateCcw size={13} />
+                      <span>Redo / Move Back</span>
                     </Button>
                   )}
                   {!order.dispatchedAt && onMarkDispatched && canDispatch && (
@@ -922,6 +993,11 @@ export function OrderDetailModal({
                     onChange={async (e) => {
                       const targetId = e.target.value;
                       if (!targetId) return;
+                      const targetIdx = effectiveStages.findIndex((s) => s.id === targetId);
+                      if (targetIdx >= 0 && targetIdx < currentIdx) {
+                        openRedoModal(targetId);
+                        return;
+                      }
                       setModalError('');
                       setSaving(true);
                       try {
@@ -1300,7 +1376,7 @@ export function OrderDetailModal({
               <span className="ui-field__label" style={{ margin: 0 }}>
                 Size Breakdown &amp; Quantity ({resolvedTotalQty.toLocaleString()} pcs)
               </span>
-              {canEditOrder && (
+              {canEditOrder && !isEventOrder && (
                 <Button
                   type="button"
                   variant={editingQty ? 'primary' : 'secondary'}
@@ -1323,6 +1399,17 @@ export function OrderDetailModal({
                       <span>Add Quantity</span>
                     </>
                   )}
+                </Button>
+              )}
+              {isEventOrder && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setActiveTab('sheet')}
+                >
+                  <Printer size={13} />
+                  <span>View {eventTeamCount} Teams on Order Sheet</span>
                 </Button>
               )}
             </div>
@@ -1618,6 +1705,116 @@ export function OrderDetailModal({
           }
         }}
       />
+
+      {/* Admin-Only Delete Confirmation Modal */}
+      <Modal
+        open={deleteConfirmOpen}
+        onClose={saving ? undefined : () => setDeleteConfirmOpen(false)}
+        title={`Delete Order No. ${order.id}?`}
+        size="md"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              disabled={saving}
+              onClick={() => setDeleteConfirmOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button variant="danger" loading={saving} disabled={saving} onClick={handleDelete}>
+              <Trash2 size={14} />
+              <span>Delete This Order Only</span>
+            </Button>
+          </>
+        }
+      >
+        <div className="crm-stack" style={{ gap: 12 }}>
+          <div className="ui-alert ui-alert--error" role="alert">
+            <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
+            <div>
+              <strong>Permanent Action:</strong> Order No. <strong>{order.id}</strong> for{' '}
+              <strong>{order.customerName}</strong> ({resolvedTotalQty.toLocaleString()} pcs
+              {isEventOrder ? ` · ${eventTeamCount} teams` : ''}) will be permanently removed.
+            </div>
+          </div>
+          <p style={{ margin: 0, fontSize: 13.5, color: 'var(--color-ink-secondary)', lineHeight: 1.5 }}>
+            <strong>Customer data stays safe:</strong> Only this specific order will be deleted. The
+            party record, mobile number, Customer Portal login, and any other orders for this
+            customer will <strong>not</strong> be affected.
+          </p>
+        </div>
+      </Modal>
+
+      {/* Redo / Move Back Approval Modal */}
+      <Modal
+        open={redoModalOpen}
+        onClose={saving ? undefined : () => setRedoModalOpen(false)}
+        title={`Redo / Move Back — Order No. ${order.id}`}
+        size="md"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              disabled={saving}
+              onClick={() => setRedoModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              loading={saving}
+              disabled={saving || !redoTargetStageId}
+              onClick={handleConfirmRedo}
+            >
+              <RotateCcw size={14} />
+              <span>Confirm Redo</span>
+            </Button>
+          </>
+        }
+      >
+        <div className="crm-stack" style={{ gap: 12 }}>
+          {redoError && (
+            <div className="ui-alert ui-alert--error" role="alert">
+              <AlertCircle size={16} style={{ flexShrink: 0 }} />
+              <span>{redoError}</span>
+            </div>
+          )}
+          <div className="ui-field">
+            <label className="ui-field__label" htmlFor="od-redo-stage">
+              Return Order To Stage
+            </label>
+            <select
+              id="od-redo-stage"
+              className="ui-input ui-select"
+              value={redoTargetStageId}
+              onChange={(e) => setRedoTargetStageId(e.target.value)}
+            >
+              {reversibleStages.map((stg) => (
+                <option key={stg.id} value={stg.id}>
+                  {stg.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="ui-field">
+            <label className="ui-field__label" htmlFor="od-redo-reason">
+              Redo Reason (Required for Audit Trail)
+            </label>
+            <textarea
+              id="od-redo-reason"
+              className="ui-input ui-textarea"
+              placeholder="e.g. Color correction requested by party, wrong count approved..."
+              maxLength={500}
+              value={redoReason}
+              onChange={(e) => setRedoReason(e.target.value)}
+            />
+          </div>
+          <p style={{ margin: 0, fontSize: 12.5, color: 'var(--color-ink-muted)', lineHeight: 1.45 }}>
+            Reopening an earlier stage resets the visual timeline for later stages back to waiting.
+            Full permanent approval and redo history stays saved in Staff Approvals &amp; Audit Logs.
+          </p>
+        </div>
+      </Modal>
     </>
   );
 }

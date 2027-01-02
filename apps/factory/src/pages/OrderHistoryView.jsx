@@ -96,6 +96,7 @@ function summarizeProducts(order) {
 export function OrderHistoryView({
   archivedOrders = [],
   customers = [],
+  garmentSizes,
   globalSearchQuery = '',
   loading = false,
   error = '',
@@ -332,7 +333,7 @@ export function OrderHistoryView({
   };
 
   const handleExportPDF = () => {
-    crmRepository.exportArchivedOrdersPDF(exportableOrders, `AthleitPRO — ${exportContextLabel}`);
+    crmRepository.exportArchivedOrdersPDF(exportableOrders, `Athelitpro — ${exportContextLabel}`);
   };
 
   const clearFilters = () => {
@@ -351,7 +352,14 @@ export function OrderHistoryView({
     >
       <div className="ah-order-row__main">
         <div>
-          <div className="ah-order-row__party">{order.customerName}</div>
+          <div className="ah-order-row__party" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span>{order.customerName}</span>
+            {order.orderKind === 'event' && (
+              <Badge tone="blue">
+                Event · {Number(order.teamCount) || order.teams?.length || 0}T
+              </Badge>
+            )}
+          </div>
           <div className="ah-order-row__id">
             Order No. {order.id}
             {order.billNo ? ` · ${order.billNo}` : ''}
@@ -758,6 +766,7 @@ export function OrderHistoryView({
       <ArchivedOrderDetailDrawer
         order={selectedArchivedOrder}
         customers={customers}
+        garmentSizes={garmentSizes}
         onClose={() => setSelectedArchivedOrder(null)}
       />
     </div>

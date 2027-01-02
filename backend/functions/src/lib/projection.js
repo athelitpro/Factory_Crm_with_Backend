@@ -20,6 +20,9 @@ export const CUSTOMER_ORDER_ALLOWED_KEYS = [
   'customerNote',
   'status',
   'dispatchedAt',
+  'orderKind',
+  'teamCount',
+  'teamNames',
 ];
 
 function sanitizeStageHistoryForCustomer(stageHistory) {
@@ -59,7 +62,7 @@ export function buildCustomerOrderProjection(order, status = 'active', dispatche
     ? [String(order.productType)]
     : [];
 
-  return {
+  const base = {
     id: String(order.id || order.orderId),
     orderNumber: String(order.orderNumber || order.id || order.orderId),
     customerId: String(order.customerId),
@@ -82,4 +85,15 @@ export function buildCustomerOrderProjection(order, status = 'active', dispatche
     status: status === 'dispatched' ? 'dispatched' : 'active',
     dispatchedAt: status === 'dispatched' ? String(dispatchedAt || order.dispatchedAt || '') : null,
   };
+
+  if (order.orderKind === 'event') {
+    const teams = Array.isArray(order.teams) ? order.teams : [];
+    base.orderKind = 'event';
+    base.teamCount = Number.isInteger(order.teamCount) ? order.teamCount : teams.length;
+    base.teamNames = teams
+      .map((t) => String(t?.name || '').trim())
+      .filter(Boolean);
+  }
+
+  return base;
 }

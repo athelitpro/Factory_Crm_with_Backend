@@ -150,6 +150,14 @@ export function canSkipStages(actor) {
   );
 }
 
+export function canReverseAnyStage(actor) {
+  return (
+    actor?.isAdmin ||
+    actor?.authRole === 'admin' ||
+    actorHasPermission(actor, 'production.reverse_any')
+  );
+}
+
 export function canUpdateStageStatus(actor) {
   return (
     actorHasPermission(actor, 'production.stage_status') ||

@@ -10,6 +10,7 @@ import {
   assertCanApproveStage,
   assertStaffPermission,
   canEditBookingMeta,
+  canReverseAnyStage,
   canSkipStages,
   canUpdateStageStatus,
   requireRole,
@@ -21,6 +22,7 @@ import {
   deleteStoragePathsBestEffort,
   validateOrderAttachments,
   validateSafeStorageUrl,
+  validateSingleImageEntry,
 } from '../lib/attachments.js';
 import { createCallable } from '../lib/callable.js';
 import {
@@ -32,7 +34,9 @@ import {
   CUSTOMER_SEGMENTS,
   CUTTING_PROGRESS_STATUSES,
   CUTTING_TABLE_STATUSES,
+  EVENT_MAX_TEAMS,
   MEDIA_LIMITS,
+  ORDER_KINDS,
   PRODUCT_TYPES,
   STAGE_STATUSES,
 } from '../lib/constants.js';
@@ -51,6 +55,7 @@ import {
   appendStageCompletion,
   isCuttingStage,
   loadOrderedStages,
+  truncateStageHistoryOnReverse,
 } from '../lib/stages.js';
 import {
   assertPlainObject,
@@ -193,6 +198,242 @@ function combineSizeGridsFromGarments(garmentItems) {
   return { sizeGrid: { half, full }, totalQty: total };
 }
 
+const ORDER_SPEC_KEYS = [
+  'serial',
+  'label',
+  'ourSrc',
+  'partyTime',
+  'factoryTime',
+  'fabric',
+  'collar',
+  'sleeve',
+  'bottom',
+  'front',
+  'back',
+  'packing',
+  'button',
+  'trackFabric1',
+  'trackFabric2',
+  'zipperButton',
+  'frontNote',
+  'backNote',
+];
+
+function sanitizeOrderSpecs(rawSpecs) {
+  if (rawSpecs === undefined) return undefined;
+  if (rawSpecs === null) return {};
+  const obj = assertPlainObject(rawSpecs, 'orderSpecs');
+  rejectUnknownKeys(obj, ORDER_SPEC_KEYS, 'orderSpecs');
+  const clean = {};
+  for (const key of ORDER_SPEC_KEYS) {
+    if (obj[key] !== undefined) {
+      clean[key] = optionalString(obj[key], `orderSpecs.${key}`, {
+        defaultValue: '',
+        maxLength: 200,
+      });
+    }
+  }
+  return clean;
+}
+
+function normalizeGridMapForCompare(mapObj) {
+  const out = {};
+  if (!mapObj || typeof mapObj !== 'object') return out;
+  for (const [k, v] of Object.entries(mapObj)) {
+    const n = Number(v) || 0;
+    if (n > 0) out[k] = n;
+  }
+  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+function normalizeTeamsForDataCompare(teams = []) {
+  return (Array.isArray(teams) ? teams : []).map((t) => ({
+    id: String(t?.id || ''),
+    name: String(t?.name || '').trim(),
+    productTypes: [...(Array.isArray(t?.productTypes) ? t.productTypes : [])],
+    totalQty: Number(t?.totalQty) || 0,
+    garmentItems: (Array.isArray(t?.garmentItems) ? t.garmentItems : [])
+      .filter((g) => (Number(g?.qty) || 0) > 0)
+      .map((g) => ({
+        productType: String(g?.productType || ''),
+        qty: Number(g?.qty) || 0,
+        half: normalizeGridMapForCompare(g?.sizeGrid?.half),
+        full: normalizeGridMapForCompare(g?.sizeGrid?.full),
+      })),
+  }));
+}
+
+function didTeamDataChangeBeyondPhotos(prevTeams, nextTeams) {
+  return (
+    JSON.stringify(normalizeTeamsForDataCompare(prevTeams)) !==
+    JSON.stringify(normalizeTeamsForDataCompare(nextTeams))
+  );
+}
+
+async function sanitizeAndAggregateEventTeams(rawTeams, orderIdForPhotos = null) {
+  if (!Array.isArray(rawTeams) || rawTeams.length === 0) {
+    throw new HttpsError('invalid-argument', 'teams must be a non-empty array for event orders.');
+  }
+  if (rawTeams.length > EVENT_MAX_TEAMS) {
+    throw new HttpsError(
+      'invalid-argument',
+      `An event order can have at most ${EVENT_MAX_TEAMS} teams.`
+    );
+  }
+
+  const seenTeamIds = new Set();
+  const cleanTeams = [];
+  const aggByType = new Map();
+
+  for (let i = 0; i < rawTeams.length; i += 1) {
+    const entry = assertPlainObject(rawTeams[i], `teams[${i}]`);
+    rejectUnknownKeys(
+      entry,
+      ['id', 'name', 'productTypes', 'garmentItems', 'photo'],
+      `teams[${i}]`
+    );
+    const rawId =
+      entry.id !== undefined && entry.id !== null && String(entry.id).trim() !== ''
+        ? requireNonEmptyString(String(entry.id).trim(), `teams[${i}].id`, { maxLength: 64 })
+        : `team-${i + 1}`;
+    if (seenTeamIds.has(rawId)) {
+      throw new HttpsError('invalid-argument', `Duplicate team id "${rawId}" in event order.`);
+    }
+    seenTeamIds.add(rawId);
+
+    const name = requireNonEmptyString(entry.name, `teams[${i}].name`, { maxLength: 100 });
+    const rawTypes = Array.isArray(entry.productTypes) ? entry.productTypes : [];
+    const teamProductTypes = [];
+    for (let t = 0; t < rawTypes.length; t += 1) {
+      const pType = requireEnum(rawTypes[t], PRODUCT_TYPES, `teams[${i}].productTypes[${t}]`);
+      if (!teamProductTypes.includes(pType)) {
+        teamProductTypes.push(pType);
+      }
+    }
+
+    const rawGarments = sanitizeGarmentItems(entry.garmentItems) || [];
+    const teamGarmentMap = new Map();
+    let teamTotalQty = 0;
+    for (const g of rawGarments) {
+      teamTotalQty += g.qty;
+      if (!teamProductTypes.includes(g.productType) && g.qty > 0) {
+        teamProductTypes.push(g.productType);
+      }
+      const prevG = teamGarmentMap.get(g.productType);
+      if (!prevG) {
+        teamGarmentMap.set(g.productType, {
+          productType: g.productType,
+          sizeGrid: {
+            half: { ...(g.sizeGrid?.half || {}) },
+            full: { ...(g.sizeGrid?.full || {}) },
+          },
+          qty: g.qty,
+        });
+      } else {
+        for (const [sz, q] of Object.entries(g.sizeGrid?.half || {})) {
+          prevG.sizeGrid.half[sz] = (prevG.sizeGrid.half[sz] || 0) + q;
+        }
+        for (const [sz, q] of Object.entries(g.sizeGrid?.full || {})) {
+          prevG.sizeGrid.full[sz] = (prevG.sizeGrid.full[sz] || 0) + q;
+        }
+        prevG.qty += g.qty;
+      }
+
+      if (g.qty > 0) {
+        const agg = aggByType.get(g.productType) || {
+          productType: g.productType,
+          sizeGrid: { half: {}, full: {} },
+          qty: 0,
+        };
+        for (const [sz, q] of Object.entries(g.sizeGrid?.half || {})) {
+          agg.sizeGrid.half[sz] = (agg.sizeGrid.half[sz] || 0) + q;
+        }
+        for (const [sz, q] of Object.entries(g.sizeGrid?.full || {})) {
+          agg.sizeGrid.full[sz] = (agg.sizeGrid.full[sz] || 0) + q;
+        }
+        agg.qty += g.qty;
+        aggByType.set(g.productType, agg);
+      }
+    }
+
+    const cleanGarments = Array.from(teamGarmentMap.values());
+    let validatedPhoto = null;
+    if (entry.photo !== undefined && entry.photo !== null) {
+      if (!orderIdForPhotos) {
+        throw new HttpsError(
+          'invalid-argument',
+          'orderNumber is required when attaching team photos on event order creation.'
+        );
+      }
+      validatedPhoto = await validateSingleImageEntry(
+        null,
+        entry.photo,
+        orderIdForPhotos,
+        `teams[${i}].photo`
+      );
+    }
+
+    cleanTeams.push({
+      id: rawId,
+      name,
+      productTypes: teamProductTypes,
+      garmentItems: cleanGarments,
+      totalQty: teamTotalQty,
+      photo: validatedPhoto,
+    });
+  }
+
+  const orderedAggGarments = [];
+  for (const pType of PRODUCT_TYPES) {
+    const agg = aggByType.get(pType);
+    if (agg && agg.qty > 0) {
+      orderedAggGarments.push(agg);
+    }
+  }
+  const productTypes = orderedAggGarments.map((g) => g.productType);
+  const { sizeGrid, totalQty } = combineSizeGridsFromGarments(orderedAggGarments);
+
+  if (totalQty <= 0) {
+    throw new HttpsError(
+      'invalid-argument',
+      'Event order total quantity across all teams must be greater than 0.'
+    );
+  }
+
+  return {
+    teams: cleanTeams,
+    teamCount: cleanTeams.length,
+    productTypes,
+    garmentItems: orderedAggGarments,
+    sizeGrid,
+    totalQty,
+  };
+}
+
+function buildItemsFromGarments(garmentItems, specsText) {
+  return garmentItems
+    .filter((g) => g.qty > 0)
+    .map((g, idx) => {
+      const prefix =
+        g.productType === 'T-shirt'
+          ? 'AP-TSH'
+          : g.productType === 'Tracks'
+          ? 'AP-TRK'
+          : g.productType === 'Shorts'
+          ? 'AP-SHT'
+          : 'AP-JKT';
+      return {
+        sku: `${prefix}-0${idx + 1}`,
+        name: g.productType,
+        productType: g.productType,
+        category: g.productType,
+        qty: g.qty,
+        sizeGrid: g.sizeGrid,
+        specs: specsText,
+      };
+    });
+}
+
 function getBucketForOrderPrefix() {
   const app = getApp();
   const configuredBucket =
@@ -285,6 +526,7 @@ export const createOrder = createCallable('createOrder', async (request) => {
     data,
     [
       'idempotencyKey',
+      'orderKind',
       'orderNumber',
       'billNo',
       'customerMode',
@@ -300,7 +542,6 @@ export const createOrder = createCallable('createOrder', async (request) => {
       'designer',
       'cuttingMaster',
       'orderPlacedBy',
-      'customerPhone',
       'partyBookingDate',
       'factoryBookingDate',
       'dueDate',
@@ -308,6 +549,8 @@ export const createOrder = createCallable('createOrder', async (request) => {
       'sizeGrid',
       'garmentItems',
       'items',
+      'teams',
+      'orderSpecs',
       'internalNotes',
       'customerNote',
       'assignedStaffId',
@@ -372,29 +615,48 @@ export const createOrder = createCallable('createOrder', async (request) => {
     };
   }
 
-  const productTypes = sanitizeProductTypes(data.productTypes);
-  const productSummary = productTypes.join(' + ');
+  const orderKind =
+    data.orderKind === undefined || data.orderKind === null || data.orderKind === ''
+      ? 'standard'
+      : requireEnum(data.orderKind, ORDER_KINDS, 'orderKind');
+  const isEventOrder = orderKind === 'event';
+  const cleanOrderSpecs = sanitizeOrderSpecs(data.orderSpecs);
 
-  const sanitizedGarmentItems = sanitizeGarmentItems(data.garmentItems);
+  let eventAgg = null;
+  let productTypes;
+  let productSummary;
+  let sanitizedGarmentItems;
   let cleanSizeGrid;
   let totalQty;
-  if (data.sizeGrid !== undefined && data.sizeGrid !== null) {
-    const parsed = sanitizeAndTotalSizeGrid(data.sizeGrid, 'sizeGrid');
-    cleanSizeGrid = parsed.sizeGrid;
-    totalQty = parsed.totalQty;
-  } else if (sanitizedGarmentItems && sanitizedGarmentItems.length > 0) {
-    const combined = combineSizeGridsFromGarments(sanitizedGarmentItems);
-    cleanSizeGrid = combined.sizeGrid;
-    totalQty = combined.totalQty;
-  } else {
-    throw new HttpsError('invalid-argument', 'sizeGrid is required.');
-  }
 
-  if (totalQty <= 0) {
-    throw new HttpsError(
-      'invalid-argument',
-      'Order total quantity must be greater than 0.'
-    );
+  if (isEventOrder) {
+    eventAgg = await sanitizeAndAggregateEventTeams(data.teams, requestedOrderNumber);
+    productTypes = eventAgg.productTypes;
+    productSummary = productTypes.join(' + ');
+    sanitizedGarmentItems = eventAgg.garmentItems;
+    cleanSizeGrid = eventAgg.sizeGrid;
+    totalQty = eventAgg.totalQty;
+  } else {
+    productTypes = sanitizeProductTypes(data.productTypes);
+    productSummary = productTypes.join(' + ');
+    sanitizedGarmentItems = sanitizeGarmentItems(data.garmentItems);
+    if (data.sizeGrid !== undefined && data.sizeGrid !== null) {
+      const parsed = sanitizeAndTotalSizeGrid(data.sizeGrid, 'sizeGrid');
+      cleanSizeGrid = parsed.sizeGrid;
+      totalQty = parsed.totalQty;
+    } else if (sanitizedGarmentItems && sanitizedGarmentItems.length > 0) {
+      const combined = combineSizeGridsFromGarments(sanitizedGarmentItems);
+      cleanSizeGrid = combined.sizeGrid;
+      totalQty = combined.totalQty;
+    } else {
+      throw new HttpsError('invalid-argument', 'sizeGrid is required.');
+    }
+    if (totalQty <= 0) {
+      throw new HttpsError(
+        'invalid-argument',
+        'Order total quantity must be greater than 0.'
+      );
+    }
   }
 
   const nowDate = new Date();
@@ -593,43 +855,27 @@ export const createOrder = createCallable('createOrder', async (request) => {
       optionalString(data.title, 'title', { defaultValue: '', maxLength: 200 }) ||
       `${customerName} ${productSummary}`;
 
-    const sanitizedItems = sanitizeOrderItems(data.items, productSummary, cleanTitle);
-    const finalItems =
-      sanitizedItems && sanitizedItems.length > 0
-        ? sanitizedItems
-        : sanitizedGarmentItems && sanitizedGarmentItems.length > 0
-        ? sanitizedGarmentItems
-            .filter((g) => g.qty > 0)
-            .map((g, idx) => {
-              const prefix =
-                g.productType === 'T-shirt'
-                  ? 'AP-TSH'
-                  : g.productType === 'Tracks'
-                  ? 'AP-TRK'
-                  : g.productType === 'Shorts'
-                  ? 'AP-SHT'
-                  : 'AP-JKT';
-              return {
-                sku: `${prefix}-0${idx + 1}`,
-                name: g.productType,
-                productType: g.productType,
-                category: g.productType,
-                qty: g.qty,
-                sizeGrid: g.sizeGrid,
-                specs: cleanTitle,
-              };
-            })
-        : [
-            {
-              sku: 'AP-01',
-              name: productSummary,
-              productType: productSummary,
-              category: productSummary,
-              qty: totalQty,
-              sizeGrid: cleanSizeGrid,
-              specs: cleanTitle,
-            },
-          ];
+    const sanitizedItems = isEventOrder ? null : sanitizeOrderItems(data.items, productSummary, cleanTitle);
+    const finalItems = isEventOrder
+      ? buildItemsFromGarments(
+          sanitizedGarmentItems,
+          `Event (${eventAgg.teamCount} teams) · ${cleanTitle}`
+        )
+      : sanitizedItems && sanitizedItems.length > 0
+      ? sanitizedItems
+      : sanitizedGarmentItems && sanitizedGarmentItems.length > 0
+      ? buildItemsFromGarments(sanitizedGarmentItems, cleanTitle)
+      : [
+          {
+            sku: 'AP-01',
+            name: productSummary,
+            productType: productSummary,
+            category: productSummary,
+            qty: totalQty,
+            sizeGrid: cleanSizeGrid,
+            specs: cleanTitle,
+          },
+        ];
 
     const firstStage = stages[0];
     const startsInCutting = isCuttingStage(firstStage);
@@ -690,6 +936,14 @@ export const createOrder = createCallable('createOrder', async (request) => {
       designImageName,
       images: validatedImages,
       documents: validatedDocuments,
+      ...(isEventOrder
+        ? {
+            orderKind: 'event',
+            teams: eventAgg.teams,
+            teamCount: eventAgg.teamCount,
+          }
+        : {}),
+      ...(cleanOrderSpecs !== undefined ? { orderSpecs: cleanOrderSpecs } : {}),
     };
 
     // Writes begin after all reads
@@ -813,6 +1067,8 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
       'images',
       'documents',
       'orderSheetPhotos',
+      'teams',
+      'orderSpecs',
       'dueDate',
       'billNo',
       'title',
@@ -833,12 +1089,16 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
 
   assertSafeOptionalDesignImage(patch.designImage, 'patch.designImage');
 
-  // Pre-validate Storage media before opening transaction
+  // Pre-validate Storage media & optional event teams before opening transaction
   const mediaValidated = await validateOrderAttachments(orderId, {
     images: patch.images,
     documents: patch.documents,
     orderSheetPhotos: patch.orderSheetPhotos,
   });
+  const validatedEventTeams =
+    patch.teams !== undefined ? await sanitizeAndAggregateEventTeams(patch.teams, orderId) : null;
+  const cleanOrderSpecs =
+    patch.orderSpecs !== undefined ? sanitizeOrderSpecs(patch.orderSpecs) : undefined;
 
   const db = getFirestore();
   const nowDate = new Date();
@@ -849,7 +1109,11 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
   const BOOKING_KEYS = new Set(STAFF_FORBIDDEN_PATCH_KEYS);
   const patchKeys = Object.keys(patch);
   const hasDetailEditKeys = patchKeys.some(
-    (k) => !IMAGE_ONLY_KEYS.has(k) && !STAGE_ONLY_KEYS.has(k) && !BOOKING_KEYS.has(k)
+    (k) =>
+      k !== 'teams' &&
+      !IMAGE_ONLY_KEYS.has(k) &&
+      !STAGE_ONLY_KEYS.has(k) &&
+      !BOOKING_KEYS.has(k)
   );
   const hasImageKeys = patchKeys.some((k) => IMAGE_ONLY_KEYS.has(k));
   const hasBookingKeys = patchKeys.some((k) => BOOKING_KEYS.has(k));
@@ -939,6 +1203,47 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
     }
 
     const updates = { updatedAt: now };
+
+    if (cleanOrderSpecs !== undefined) {
+      updates.orderSpecs = {
+        ...(existing.orderSpecs || {}),
+        ...cleanOrderSpecs,
+      };
+    }
+
+    let qtyChanged = false;
+    if (validatedEventTeams) {
+      if (existing.orderKind !== 'event') {
+        throw new HttpsError(
+          'failed-precondition',
+          'Teams can only be updated on event orders.'
+        );
+      }
+      const teamDataChanged = didTeamDataChangeBeyondPhotos(
+        existing.teams || [],
+        validatedEventTeams.teams
+      );
+      if (teamDataChanged) {
+        assertStaffPermission(actor, 'orders.edit');
+      } else if (!actorHasPermission(actor, 'orders.edit')) {
+        assertStaffPermission(actor, 'orders.media_upload');
+      }
+      updates.teams = validatedEventTeams.teams;
+      updates.teamCount = validatedEventTeams.teamCount;
+      if (teamDataChanged) {
+        const nextProductSummary = validatedEventTeams.productTypes.join(' + ');
+        updates.productTypes = validatedEventTeams.productTypes;
+        updates.productType = nextProductSummary;
+        updates.garmentItems = validatedEventTeams.garmentItems;
+        updates.sizeGrid = validatedEventTeams.sizeGrid;
+        updates.totalQty = validatedEventTeams.totalQty;
+        updates.items = buildItemsFromGarments(
+          validatedEventTeams.garmentItems,
+          `Event (${validatedEventTeams.teamCount} teams) · ${patch.title || existing.title || ''}`
+        );
+        qtyChanged = validatedEventTeams.totalQty !== existing.totalQty;
+      }
+    }
 
     if (nextAssignedStaffId !== undefined) {
       updates.assignedStaffId = nextAssignedStaffId;
@@ -1046,12 +1351,11 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
       updates.priority = computeOrderPriority(nextDueDate, markUrgent, nowDate);
     }
 
-    if (patch.garmentItems !== undefined) {
+    if (!validatedEventTeams && patch.garmentItems !== undefined) {
       updates.garmentItems = sanitizeGarmentItems(patch.garmentItems);
     }
 
-    let qtyChanged = false;
-    if (patch.sizeGrid !== undefined) {
+    if (!validatedEventTeams && patch.sizeGrid !== undefined) {
       const parsed = sanitizeAndTotalSizeGrid(patch.sizeGrid, 'patch.sizeGrid');
       if (parsed.totalQty <= 0) {
         throw new HttpsError(
@@ -1064,7 +1368,7 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
       qtyChanged = parsed.totalQty !== existing.totalQty;
     }
 
-    if (patch.items !== undefined) {
+    if (!validatedEventTeams && patch.items !== undefined) {
       updates.items = sanitizeOrderItems(
         patch.items,
         existing.productType,
@@ -1144,8 +1448,10 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
         };
         if (nextStage.orderIndex < prevStage.orderIndex) {
           assertStaffPermission(actor, 'production.reverse');
-          assertCanApproveStage(actor, prevStage.id, prevStage.name);
-          assertCanApproveStage(actor, nextStage.id, nextStage.name);
+          if (!canReverseAnyStage(actor)) {
+            assertCanApproveStage(actor, prevStage.id, prevStage.name);
+            assertCanApproveStage(actor, nextStage.id, nextStage.name);
+          }
           stageMoveAction = 'reversed';
         } else if (nextStage.orderIndex > prevStage.orderIndex + 1) {
           if (!canSkipStages(actor)) {
@@ -1170,7 +1476,10 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
                 'patch.currentStageStatus'
               )
             : STAGE_STATUSES.PENDING;
-        updates.stageHistory = appendStageCompletion(existing.stageHistory, prevStage, now, actor);
+        updates.stageHistory =
+          stageMoveAction === 'reversed'
+            ? truncateStageHistoryOnReverse(existing.stageHistory, orderStages, nextStage.orderIndex)
+            : appendStageCompletion(existing.stageHistory, prevStage, now, actor);
 
         const enteringCutting = isCuttingStage(nextStage);
         const leavingCutting = isCuttingStage(prevStage);
@@ -1404,7 +1713,8 @@ export const updateOrder = createCallable('updateOrder', async (request) => {
       previousOrderSnapshot,
       mediaValidated.images,
       mediaValidated.documents,
-      mediaValidated.orderSheetPhotos
+      mediaValidated.orderSheetPhotos,
+      validatedEventTeams?.teams
     );
     await deleteStoragePathsBestEffort(removedPaths);
   }
@@ -1559,8 +1869,10 @@ export const moveOrderStage = createCallable('moveOrderStage', async (request) =
     let stageMoveAction = 'approved_and_moved';
     if (targetStage.orderIndex < prevStage.orderIndex) {
       assertStaffPermission(actor, 'production.reverse');
-      assertCanApproveStage(actor, prevStage.id, prevStage.name);
-      assertCanApproveStage(actor, targetStage.id, targetStage.name);
+      if (!canReverseAnyStage(actor)) {
+        assertCanApproveStage(actor, prevStage.id, prevStage.name);
+        assertCanApproveStage(actor, targetStage.id, targetStage.name);
+      }
       stageMoveAction = 'reversed';
     } else if (targetStage.orderIndex > prevStage.orderIndex + 1) {
       if (!canSkipStages(actor)) {
@@ -1581,9 +1893,14 @@ export const moveOrderStage = createCallable('moveOrderStage', async (request) =
     const updates = {
       stageId: targetStage.id,
       currentStageStatus: targetStageStatus,
-      stageHistory: appendStageCompletion(existing.stageHistory, prevStage, now, actor),
+      stageHistory:
+        stageMoveAction === 'reversed'
+          ? truncateStageHistoryOnReverse(existing.stageHistory, orderStages, targetStage.orderIndex)
+          : appendStageCompletion(existing.stageHistory, prevStage, now, actor),
       customerNote: hasExplicitNote
         ? explicitNote
+        : stageMoveAction === 'reversed'
+        ? `Order returned to ${targetStage.name} stage for redo.`
         : `Order moved to ${targetStage.name} stage.`,
       updatedAt: now,
     };
@@ -1734,6 +2051,7 @@ export const deleteOrder = createCallable(
       ...(deletedOrderSnapshot.documents || []).map((d) => d?.storagePath),
       deletedOrderSnapshot.orderSheetPhotos?.upper?.storagePath,
       deletedOrderSnapshot.orderSheetPhotos?.lower?.storagePath,
+      ...(deletedOrderSnapshot.teams || []).map((t) => t?.photo?.storagePath),
     ].filter(Boolean);
     await deleteStoragePathsBestEffort(knownPaths);
     try {
@@ -1929,6 +2247,18 @@ export const markOrderDispatched = createCallable(
       images: resolvedImages,
       documents: resolvedDocuments,
       orderSheetPhotos: order.orderSheetPhotos || null,
+      ...(order.orderKind === 'event'
+        ? {
+            orderKind: 'event',
+            teams: Array.isArray(order.teams) ? order.teams : [],
+            teamCount: Number.isInteger(order.teamCount)
+              ? order.teamCount
+              : Array.isArray(order.teams)
+              ? order.teams.length
+              : 0,
+          }
+        : {}),
+      ...(order.orderSpecs ? { orderSpecs: order.orderSpecs } : {}),
       customerNote: order.customerNote || '',
       internalNotes: order.internalNotes || '',
       dispatchedByStaffId: actor.staffId,

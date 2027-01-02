@@ -14,9 +14,11 @@ import {
 import { Modal } from '../ui/Modal';
 import { Badge } from '../ui/Badge';
 import { OrderSheetPreview } from '../orders/OrderSheetPreview';
+import { EventOrderSheetPreview } from '../orders/EventOrderSheetPreview';
+import { GARMENT_SIZES } from '../../../../../shared/constants';
 import { formatDateTime, safeMediaUrl } from '../../services/crmRepository';
 
-export function ArchivedOrderDetailDrawer({ order, customers = [], onClose }) {
+export function ArchivedOrderDetailDrawer({ order, customers = [], garmentSizes = GARMENT_SIZES, onClose }) {
   const [previewImage, setPreviewImage] = useState(null);
   const [activeTab, setActiveTab] = useState('details');
 
@@ -60,6 +62,11 @@ export function ArchivedOrderDetailDrawer({ order, customers = [], onClose }) {
               <div style={{ minWidth: 0 }}>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
                   <Badge tone="success">Dispatched</Badge>
+                  {order.orderKind === 'event' && (
+                    <Badge tone="blue">
+                      Event · {Number(order.teamCount) || order.teams?.length || 0} Teams
+                    </Badge>
+                  )}
                   <Badge tone="neutral">Read-Only Archive</Badge>
                 </div>
                 <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800, color: 'var(--color-ink-primary)' }}>
@@ -97,7 +104,11 @@ export function ArchivedOrderDetailDrawer({ order, customers = [], onClose }) {
           </div>
 
           {activeTab === 'sheet' ? (
-            <OrderSheetPreview order={order} />
+            order.orderKind === 'event' ? (
+              <EventOrderSheetPreview order={order} garmentSizes={garmentSizes} />
+            ) : (
+              <OrderSheetPreview order={order} />
+            )
           ) : (
             <>
           {/* Basic Information */}

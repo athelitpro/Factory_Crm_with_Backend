@@ -242,14 +242,14 @@ export function LoginPage({ onLogin, externalError = '' }) {
 
       <div className="login-layout">
         {/* Left Hero Column */}
-        <section className="login-hero" aria-label="AthleitPRO Overview">
+        <section className="login-hero" aria-label="Athelitpro Overview">
           <div className="login-hero__brand">
             <div className="login-hero__brand-row">
               <BrandLogo variant="horizontal" size="lg" />
               <span className="login-brand-tag">BE FEARLESS</span>
             </div>
             <div className="login-hero__brand-meta">
-              <span className="login-hero__brand-sub">AthleitPRO Factory CRM System</span>
+              <span className="login-hero__brand-sub">Athelitpro Factory CRM System</span>
               <span className="login-live-pill">
                 <span className="login-live-pill__dot" aria-hidden="true" />
                 <span>Live Floor Operations</span>

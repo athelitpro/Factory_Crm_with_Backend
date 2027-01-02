@@ -9,6 +9,7 @@ import { Button } from '../ui/Button';
 
 const MODULE_VIEW_PERM_MAP = {
   orders: 'orders.view',
+  events: 'orders.view',
   'new-order': 'orders.create',
   production: 'production.view',
   'order-history': 'dispatch.view',
@@ -23,6 +24,7 @@ const ACTION_REQUIRED_VIEW_MAP = {
   'production.stage_status': { perm: 'production.view', mod: 'production' },
   'production.advance': { perm: 'production.view', mod: 'production' },
   'production.reverse': { perm: 'production.view', mod: 'production' },
+  'production.reverse_any': { perm: 'production.view', mod: 'production', extraPerms: ['production.reverse'] },
   'production.skip_stages': { perm: 'production.view', mod: 'production' },
   'production.override': { perm: 'production.view', mod: 'production' },
   'cutting.assign': { perm: 'cutting.view', mod: 'collection-line' },
@@ -102,7 +104,14 @@ export function StaffAccessEditor({
     if (isTurningOn && !permissions.includes(pairedPerm)) {
       onChangePermissions([...permissions, pairedPerm]);
     } else if (!isTurningOn && permissions.includes(pairedPerm)) {
+      if (modId === 'events') {
+        // Turning off Events must not revoke Orders viewing/editing permissions
+        return;
+      }
       if (pairedPerm === 'orders.view') {
+        if (nextModules.includes('events')) {
+          return;
+        }
         onChangePermissions(
           permissions.filter(
             (p) => !['orders.view', 'orders.edit', 'orders.media_upload', 'orders.edit_booking'].includes(p)
@@ -130,7 +139,7 @@ export function StaffAccessEditor({
       let nextMods = [...modules];
       const req = ACTION_REQUIRED_VIEW_MAP[permId];
       if (req) {
-        nextPerms = addUnique(nextPerms, [req.perm]);
+        nextPerms = addUnique(nextPerms, [req.perm, ...(req.extraPerms || [])]);
         nextMods = addUnique(nextMods, [req.mod]);
       }
       if (VIEW_PERM_TO_MODULE_MAP[permId]) {
@@ -144,11 +153,15 @@ export function StaffAccessEditor({
     }
 
     let nextPerms = permissions.filter((p) => p !== permId);
+    if (permId === 'production.reverse') {
+      nextPerms = nextPerms.filter((p) => p !== 'production.reverse_any');
+    }
     let nextMods = [...modules];
     const linkedMods = VIEW_PERM_TO_MODULE_MAP[permId];
     if (linkedMods) {
       nextMods = nextMods.filter((m) => !linkedMods.includes(m));
       if (permId === 'orders.view') {
+        nextMods = nextMods.filter((m) => m !== 'events');
         nextPerms = nextPerms.filter(
           (p) => !['orders.edit', 'orders.media_upload', 'orders.edit_booking'].includes(p)
         );

@@ -33,6 +33,10 @@ export const STAGE_STATUS_LABELS = {
 
 export const PRODUCT_TYPES = ['T-shirt', 'Tracks', 'Shorts', 'Jacket'];
 
+export const ORDER_KINDS = ['standard', 'event'];
+
+export const EVENT_MAX_TEAMS = 30;
+
 export const GARMENT_SIZES = [
   '46', '44', '42', '40', '38', '36', '34', '32', '30', '28', '26', '24', '22', '20', '18',
 ];
@@ -100,6 +104,7 @@ export const APPROVAL_SCOPE_MODES = ['assigned_stages', 'all'];
 export const STAFF_MODULES = [
   { id: 'overview', label: 'Overview Dashboard' },
   { id: 'orders', label: 'Orders Directory' },
+  { id: 'events', label: 'Events (Multi-Team Orders)' },
   { id: 'new-order', label: 'Create New Order' },
   { id: 'production', label: 'Production Board' },
   { id: 'collection-line', label: 'Cutting Queue' },
@@ -111,6 +116,7 @@ export const STAFF_MODULES = [
 export const DEFAULT_STAFF_MODULES = [
   'overview',
   'orders',
+  'events',
   'production',
   'collection-line',
   'cutting-tables',
@@ -119,8 +125,8 @@ export const DEFAULT_STAFF_MODULES = [
 ];
 
 export const STAFF_PERMISSIONS = [
-  { id: 'orders.view', label: 'View Orders', group: 'Orders' },
-  { id: 'orders.create', label: 'Create Orders', group: 'Orders' },
+  { id: 'orders.view', label: 'View Orders & Events', group: 'Orders' },
+  { id: 'orders.create', label: 'Create Orders & Events', group: 'Orders' },
   { id: 'orders.edit', label: 'Edit Order Details & Notes', group: 'Orders' },
   { id: 'orders.media_upload', label: 'Upload Order Images', group: 'Orders' },
   { id: 'orders.edit_booking', label: 'Edit Booking Info & Deadlines', group: 'Orders' },
@@ -128,6 +134,7 @@ export const STAFF_PERMISSIONS = [
   { id: 'production.stage_status', label: 'Mark Stage In Progress / Done', group: 'Production' },
   { id: 'production.advance', label: 'Move Stage Forward (Allowed Stages)', group: 'Production' },
   { id: 'production.reverse', label: 'Move Stage Backward (Allowed Stages)', group: 'Production' },
+  { id: 'production.reverse_any', label: 'Redo / Reverse Any Stage (All Domains)', group: 'Production' },
   { id: 'production.skip_stages', label: 'Skip Production Stages', group: 'Production' },
   { id: 'production.override', label: 'Full Production Override (Legacy)', group: 'Production' },
   { id: 'cutting.view', label: 'View Cutting Queue & Tables', group: 'Cutting' },
@@ -156,7 +163,7 @@ export const ROLE_PRESETS = [
     department: 'Designing',
     jobTitle: 'Designer',
     description: 'View everything, upload design images, and move Designing / Export / Printing forward & backward.',
-    modules: ['overview', 'orders', 'production', 'collection-line', 'cutting-tables', 'order-history', 'reports'],
+    modules: ['overview', 'orders', 'events', 'production', 'collection-line', 'cutting-tables', 'order-history', 'reports'],
     approvalScopeMode: 'assigned_stages',
     approvedStageIds: ['stg-designing', 'stg-export', 'stg-printing'],
     permissions: [
@@ -176,8 +183,8 @@ export const ROLE_PRESETS = [
     label: 'Order Taker',
     department: 'Order',
     jobTitle: 'Order Coordinator',
-    description: 'Create and manage orders, upload images, and approve the Order Paper stage.',
-    modules: ['overview', 'orders', 'new-order', 'production', 'order-history', 'reports'],
+    description: 'Create/manage orders & events, approve Order Paper, and redo/reverse approvals across all stages.',
+    modules: ['overview', 'orders', 'events', 'new-order', 'production', 'order-history', 'reports'],
     approvalScopeMode: 'assigned_stages',
     approvedStageIds: ['stg-order-paper'],
     permissions: [
@@ -188,6 +195,8 @@ export const ROLE_PRESETS = [
       'production.view',
       'production.stage_status',
       'production.advance',
+      'production.reverse',
+      'production.reverse_any',
       'dispatch.view',
       'reports.view',
     ],
@@ -198,7 +207,7 @@ export const ROLE_PRESETS = [
     department: 'Cutting',
     jobTitle: 'Cutting Master',
     description: 'Manage Cutting Queue & Tables, and approve the Cutting stage.',
-    modules: ['overview', 'orders', 'production', 'collection-line', 'cutting-tables', 'reports'],
+    modules: ['overview', 'orders', 'events', 'production', 'collection-line', 'cutting-tables', 'reports'],
     approvalScopeMode: 'assigned_stages',
     approvedStageIds: ['stg-cutting'],
     permissions: [
@@ -220,8 +229,8 @@ export const ROLE_PRESETS = [
     label: 'Production Floor Lead',
     department: 'Production',
     jobTitle: 'Production Lead',
-    description: 'Approve Fuzing, Shorting, On Machine, Finishing, Iron & Packaging stages.',
-    modules: ['overview', 'orders', 'production', 'collection-line', 'cutting-tables', 'order-history', 'reports'],
+    description: 'Approve Fuzing, Shorting, On Machine, Finishing, Iron & Packaging stages (forward only).',
+    modules: ['overview', 'orders', 'events', 'production', 'collection-line', 'cutting-tables', 'order-history', 'reports'],
     approvalScopeMode: 'assigned_stages',
     approvedStageIds: [
       'stg-fuzing',
@@ -236,7 +245,6 @@ export const ROLE_PRESETS = [
       'production.view',
       'production.stage_status',
       'production.advance',
-      'production.reverse',
       'cutting.view',
       'dispatch.view',
       'reports.view',
@@ -248,7 +256,7 @@ export const ROLE_PRESETS = [
     department: 'Billing',
     jobTitle: 'Billing & Dispatch Executive',
     description: 'Handle Ready For Despatch, Despatch, Order History & dispatch completion.',
-    modules: ['overview', 'orders', 'production', 'order-history', 'reports'],
+    modules: ['overview', 'orders', 'events', 'production', 'order-history', 'reports'],
     approvalScopeMode: 'assigned_stages',
     approvedStageIds: ['stg-ready-for-despatch', 'stg-despatch'],
     permissions: [
@@ -266,8 +274,8 @@ export const ROLE_PRESETS = [
     label: 'View Only (Accounts / HRS)',
     department: 'Accounts',
     jobTitle: 'Executive',
-    description: 'Read-only visibility across orders, production, dispatch history & reports.',
-    modules: ['overview', 'orders', 'production', 'order-history', 'reports'],
+    description: 'Read-only visibility across orders, events, production, dispatch history & reports.',
+    modules: ['overview', 'orders', 'events', 'production', 'order-history', 'reports'],
     approvalScopeMode: 'assigned_stages',
     approvedStageIds: [],
     permissions: [
@@ -282,10 +290,11 @@ export const ROLE_PRESETS = [
     label: 'Management (All Stages)',
     department: 'Management',
     jobTitle: 'Operations Manager',
-    description: 'Full production floor visibility and forward/backward control across all stages.',
+    description: 'Full production floor visibility and forward control across all stages.',
     modules: [
       'overview',
       'orders',
+      'events',
       'new-order',
       'production',
       'collection-line',
@@ -304,7 +313,6 @@ export const ROLE_PRESETS = [
       'production.view',
       'production.stage_status',
       'production.advance',
-      'production.reverse',
       'production.skip_stages',
       'cutting.view',
       'cutting.assign',
@@ -322,7 +330,7 @@ export const ROLE_PRESETS = [
 export const DEFAULT_DEPARTMENT_TEMPLATES = {
   Cutting: {
     presetId: 'cutting_master',
-    modules: ['overview', 'orders', 'production', 'collection-line', 'cutting-tables', 'reports'],
+    modules: ['overview', 'orders', 'events', 'production', 'collection-line', 'cutting-tables', 'reports'],
     approvalScopeMode: 'assigned_stages',
     approvedStageIds: ['stg-cutting'],
     permissions: [
@@ -341,7 +349,7 @@ export const DEFAULT_DEPARTMENT_TEMPLATES = {
   },
   Billing: {
     presetId: 'billing_dispatch',
-    modules: ['overview', 'orders', 'production', 'order-history', 'reports'],
+    modules: ['overview', 'orders', 'events', 'production', 'order-history', 'reports'],
     approvalScopeMode: 'assigned_stages',
     approvedStageIds: ['stg-ready-for-despatch', 'stg-despatch'],
     permissions: [
@@ -356,7 +364,7 @@ export const DEFAULT_DEPARTMENT_TEMPLATES = {
   },
   Order: {
     presetId: 'order_taker',
-    modules: ['overview', 'orders', 'new-order', 'production', 'order-history', 'reports'],
+    modules: ['overview', 'orders', 'events', 'new-order', 'production', 'order-history', 'reports'],
     approvalScopeMode: 'assigned_stages',
     approvedStageIds: ['stg-order-paper'],
     permissions: [
@@ -367,13 +375,15 @@ export const DEFAULT_DEPARTMENT_TEMPLATES = {
       'production.view',
       'production.stage_status',
       'production.advance',
+      'production.reverse',
+      'production.reverse_any',
       'dispatch.view',
       'reports.view',
     ],
   },
   Designing: {
     presetId: 'designer',
-    modules: ['overview', 'orders', 'production', 'collection-line', 'cutting-tables', 'order-history', 'reports'],
+    modules: ['overview', 'orders', 'events', 'production', 'collection-line', 'cutting-tables', 'order-history', 'reports'],
     approvalScopeMode: 'assigned_stages',
     approvedStageIds: ['stg-designing', 'stg-export', 'stg-printing'],
     permissions: [
@@ -390,7 +400,7 @@ export const DEFAULT_DEPARTMENT_TEMPLATES = {
   },
   Production: {
     presetId: 'production_lead',
-    modules: ['overview', 'orders', 'production', 'collection-line', 'cutting-tables', 'order-history', 'reports'],
+    modules: ['overview', 'orders', 'events', 'production', 'collection-line', 'cutting-tables', 'order-history', 'reports'],
     approvalScopeMode: 'assigned_stages',
     approvedStageIds: [
       'stg-fuzing',
@@ -405,7 +415,6 @@ export const DEFAULT_DEPARTMENT_TEMPLATES = {
       'production.view',
       'production.stage_status',
       'production.advance',
-      'production.reverse',
       'cutting.view',
       'dispatch.view',
       'reports.view',
@@ -416,6 +425,7 @@ export const DEFAULT_DEPARTMENT_TEMPLATES = {
     modules: [
       'overview',
       'orders',
+      'events',
       'new-order',
       'production',
       'collection-line',
@@ -434,7 +444,6 @@ export const DEFAULT_DEPARTMENT_TEMPLATES = {
       'production.view',
       'production.stage_status',
       'production.advance',
-      'production.reverse',
       'production.skip_stages',
       'cutting.view',
       'cutting.assign',
@@ -449,14 +458,14 @@ export const DEFAULT_DEPARTMENT_TEMPLATES = {
   },
   Accounts: {
     presetId: 'viewer',
-    modules: ['overview', 'orders', 'production', 'order-history', 'reports'],
+    modules: ['overview', 'orders', 'events', 'production', 'order-history', 'reports'],
     approvalScopeMode: 'assigned_stages',
     approvedStageIds: [],
     permissions: ['orders.view', 'production.view', 'dispatch.view', 'reports.view'],
   },
   HRS: {
     presetId: 'viewer',
-    modules: ['overview', 'orders', 'production', 'order-history', 'reports'],
+    modules: ['overview', 'orders', 'events', 'production', 'order-history', 'reports'],
     approvalScopeMode: 'assigned_stages',
     approvedStageIds: [],
     permissions: ['orders.view', 'production.view', 'dispatch.view', 'reports.view'],

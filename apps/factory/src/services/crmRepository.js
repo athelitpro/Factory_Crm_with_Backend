@@ -258,7 +258,7 @@ export const crmRepository = {
 
   exportArchivedOrdersPDF(
     records = [],
-    reportTitle = 'AthleitPRO — Order History Report'
+    reportTitle = 'Athelitpro — Order History Report'
   ) {
     const win = window.open('', '_blank', 'width=1024,height=760');
     if (!win) return false;
@@ -276,7 +276,7 @@ export const crmRepository = {
     const lockupUrl = `${origin}/brand/athelitpro-lockup.png`;
 
     const cleanBannerTitle = String(reportTitle || 'Order History').replace(
-      /^AthleitPRO\s*[—-]\s*/i,
+      /^(AthleitPRO|Athelitpro)\s*[—-]\s*/i,
       ''
     );
 

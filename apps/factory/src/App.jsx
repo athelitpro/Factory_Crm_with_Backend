@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   AlertCircle,
   X,
+  Trophy,
 } from 'lucide-react';
 import {
   ARCHIVE_START_YEAR,
@@ -56,11 +57,13 @@ import { ReportsView } from './pages/ReportsView';
 import { SettingsView } from './pages/SettingsView';
 import { WorkflowStagesView } from './pages/WorkflowStagesView';
 import { NewOrderView } from './pages/NewOrderView';
+import { EventsView } from './pages/EventsView';
+import { NewEventOrderView } from './pages/NewEventOrderView';
 import { OrderDetailModal } from './components/orders/OrderDetailModal';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 
 const DEFAULT_FACTORY_SETTINGS = {
-  factoryName: 'AthleitPRO Garment Unit 01',
+  factoryName: 'Athelitpro Garment Unit 01',
   unitCode: 'AP-MUM-01',
   dailyCapacityUnits: 1200,
   defaultLeadTimeDays: 7,
@@ -340,11 +343,11 @@ export function App() {
   };
 
   // Order mutations
-  const handleCreateOrder = async (payload, { deferNavigate = false } = {}) => {
+  const handleCreateOrder = async (payload, { deferNavigate = false, navigateTo = 'orders' } = {}) => {
     setActionError('');
     const result = await factoryApi.createOrder(payload);
     if (!deferNavigate) {
-      setActivePage('orders');
+      setActivePage(navigateTo);
     }
     return result;
   };
@@ -568,7 +571,7 @@ export function App() {
             animation: 'spin 0.8s linear infinite',
           }}
         />
-        <span>Connecting to AthleitPRO Workspace...</span>
+        <span>Connecting to Athelitpro Workspace...</span>
         <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
       </div>
     );
@@ -617,6 +620,7 @@ export function App() {
   const hasPermission = (perm) =>
     effectiveUser.role === 'admin' || effectiveUser.permissions.includes(perm);
   const canCreateOrder = hasModule('new-order') && hasPermission('orders.create');
+  const canCreateEvent = hasModule('events') && hasPermission('orders.create');
 
   const attentionCount = orders.filter((o) => o.attentionFlag).length;
   const cuttingStageId = getCuttingStageId(stages);
@@ -630,6 +634,7 @@ export function App() {
     navItems = [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard, section: 'WORKSPACE', badge: attentionCount },
       { id: 'orders', label: 'Orders', icon: ClipboardList, section: 'PRODUCTION' },
+      { id: 'events', label: 'Events', icon: Trophy, section: 'PRODUCTION' },
       { id: 'collection-line', label: 'Collection Line', icon: Layers, section: 'PRODUCTION', badge: collectionLineCount },
       { id: 'cutting-tables', label: 'Cutting Tables', icon: Scissors, section: 'PRODUCTION' },
       { id: 'production', label: 'Production', icon: Factory, section: 'PRODUCTION' },
@@ -643,6 +648,7 @@ export function App() {
   } else if (effectiveUser.role === 'staff') {
     const navPermById = {
       orders: 'orders.view',
+      events: 'orders.view',
       'collection-line': 'cutting.view',
       'cutting-tables': 'cutting.view',
       production: 'production.view',
@@ -652,6 +658,7 @@ export function App() {
     const staffNavPool = [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard, section: 'WORKSPACE', badge: attentionCount },
       { id: 'orders', label: 'Orders', icon: ClipboardList, section: 'PRODUCTION' },
+      { id: 'events', label: 'Events', icon: Trophy, section: 'PRODUCTION' },
       { id: 'collection-line', label: 'Collection Line', icon: Layers, section: 'PRODUCTION', badge: collectionLineCount },
       { id: 'cutting-tables', label: 'Cutting Tables', icon: Scissors, section: 'PRODUCTION' },
       { id: 'production', label: 'Production', icon: Factory, section: 'PRODUCTION' },
@@ -671,6 +678,8 @@ export function App() {
   const currentNav =
     activePage === 'new-order' && canCreateOrder
       ? { id: 'new-order', label: 'New order' }
+      : activePage === 'new-event' && canCreateEvent
+      ? { id: 'new-event', label: 'New Event Order' }
       : activePage === 'messages' && effectiveUser.role === 'admin'
       ? { id: 'messages', label: 'Customer Messages' }
       : navItems.find((n) => n.id === activePage) || navItems[0];
@@ -678,6 +687,7 @@ export function App() {
 
   const allowedNavIds = new Set(navItems.map((n) => n.id));
   if (canCreateOrder) allowedNavIds.add('new-order');
+  if (canCreateEvent) allowedNavIds.add('new-event');
   if (effectiveUser.role === 'admin') allowedNavIds.add('messages');
   const canNavigateTo = (pageId) => allowedNavIds.has(pageId);
   const safeNavigate = (pageId) => {
@@ -702,6 +712,7 @@ export function App() {
         currentNav.id !== 'settings' &&
         currentNav.id !== 'reports' &&
         currentNav.id !== 'new-order' &&
+        currentNav.id !== 'new-event' &&
         currentNav.id !== 'stages'
       }
       onLogout={handleLogout}
@@ -780,6 +791,31 @@ export function App() {
               }
               onCompleteOrderNavigation={() => setActivePage('orders')}
               onCancel={() => setActivePage('orders')}
+            />
+          )}
+
+          {currentNav.id === 'new-event' && canCreateEvent && (
+            <NewEventOrderView
+              orders={orders}
+              customers={customers}
+              staffList={staffList}
+              stages={stages}
+              garmentSizes={garmentSizes}
+              factorySettings={factorySettings}
+              onCreateOrder={handleCreateOrder}
+              onCancel={() => setActivePage('events')}
+            />
+          )}
+
+          {currentNav.id === 'events' && (
+            <EventsView
+              orders={orders}
+              stages={stages}
+              customers={customers}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              onSelectOrder={(o) => setSelectedOrderId(o.id)}
+              onNewEventPage={canCreateEvent ? () => setActivePage('new-event') : undefined}
             />
           )}
 
@@ -873,6 +909,7 @@ export function App() {
             <OrderHistoryView
               archivedOrders={archivedOrders}
               customers={customers}
+              garmentSizes={garmentSizes}
               globalSearchQuery={searchQuery}
               loading={archiveLoading}
               error={archiveError}
